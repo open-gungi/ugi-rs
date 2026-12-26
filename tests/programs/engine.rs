@@ -1,6 +1,6 @@
 //! The engine of the tests. It knows no rules, and its first argument says how it behaves.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::process::{Command, Stdio, exit, id};
 use std::thread::{park, sleep};
 use std::time::Duration;
@@ -14,7 +14,8 @@ fn main() {
         return sleep(Duration::from_secs(4));
     }
     let mut running = None;
-    for line in io::stdin().lock().lines() {
+    let mut lines = io::stdin().lines();
+    while let Some(line) = lines.next() {
         let line = line.unwrap();
         let message: Value = serde_json::from_str(&line).unwrap();
         let (id, params) = (&message["id"], &message["params"]);
@@ -28,6 +29,9 @@ fn main() {
                     process = leave_heir();
                 }
                 answer(id, &info(&args[args.len().min(1)..], &process));
+                if behaviour == "reads late" {
+                    read_late(lines);
+                }
                 after_the_handshake(behaviour);
             }
             "ping" | "setOptions" | "ponderHit" => answer(id, &json!({})),
@@ -100,6 +104,20 @@ fn after_the_handshake(behaviour: &str) {
         "ends early" | "leaves an heir" => exit(0),
         _ => {}
     }
+}
+
+/// Reads nothing for a while, and then all: 200 searches in their order, `quit`, and nothing else?
+fn read_late(lines: io::Lines<io::StdinLock<'_>>) -> ! {
+    sleep(Duration::from_millis(300));
+    let mut expected: Vec<_> = (1..=200)
+        .map(|seed| (json!("search"), json!(seed)))
+        .collect();
+    expected.push((json!("quit"), Value::Null));
+    let read: Vec<_> = lines
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .map(|message| (message["method"].clone(), message["params"]["seed"].clone()))
+        .collect();
+    exit(i32::from(read != expected));
 }
 
 /// 1 MiB that says nothing.

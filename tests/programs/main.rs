@@ -376,6 +376,44 @@ fn p15_a_session_that_goes_away() {
     });
 }
 
+/// 200 searches, each with a message of more than 10 KiB.
+fn search_much(session: &Session) -> Vec<Search> {
+    let rules = Rules::new(Format::Advanced, "ligungi-0.26");
+    let mut params = SearchParams::new(rules, Position::new(["M*e1", "M*e9"]), shallow());
+    params.game = Some("a".repeat(10 << 10));
+    let search = |seed| {
+        params.seed = Some(seed);
+        session.search(&params)
+    };
+    (1..=200).map(search).collect()
+}
+
+#[test]
+fn p16_quit_overtakes_nothing() {
+    within(10, || {
+        let session = open("reads late");
+        let _searches = search_much(&session);
+        let status = session.close().wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+    });
+}
+
+#[test]
+fn p17_an_engine_that_never_reads_again() {
+    within(10, || {
+        let session = open("is deaf");
+        let searches = search_much(&session);
+        let begin = Instant::now();
+        assert_eq!(session.close().wait().unwrap(), None);
+        let time = begin.elapsed().as_millis();
+        assert!((1900..=5000).contains(&time), "after {time} ms");
+        assert!(!is_there(&process(&session)));
+        for search in searches {
+            assert!(matches!(search.wait(), Err(Error::Closed)));
+        }
+    });
+}
+
 #[test]
 fn a_start_that_nobody_waits_for() {
     within(10, || drop(start(engine("stays"), io::stderr())));

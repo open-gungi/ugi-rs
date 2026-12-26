@@ -13,7 +13,7 @@ use ugi_client::types::{ClientInfo, Clock, LegalMovesParams, ProgressParams};
 use ugi_client::types::{SearchParams, SetOptionsParams};
 use ugi_client::{Error, Pending, Search, Session};
 
-use crate::streams::{Writer, stream};
+use crate::streams::{Gate, Gated, Reader, Writer, stream};
 
 /// How long a step looks whether nothing happens.
 const LOOK: Duration = Duration::from_millis(50);
@@ -54,7 +54,9 @@ pub struct Stage {
     unread: Vec<Value>,
     ids: HashMap<String, Value>,
     seen: HashSet<String>,
-    streams: Option<(crate::streams::Reader, Writer)>,
+    streams: Option<(Reader, Gated)>,
+    /// Shut while the engine does not read.
+    gate: Arc<Gate>,
     session: Option<Later<Arc<Session>>>,
     searches: HashMap<String, Arc<Search>>,
     outcomes: HashMap<String, Later<Outcome>>,
@@ -72,6 +74,11 @@ impl Stage {
     pub fn new() -> Self {
         let (to_library, input) = stream();
         let (output, from_library) = stream();
+        let gate = Arc::new(Gate::default());
+        let output = Gated {
+            to: output,
+            gate: Arc::clone(&gate),
+        };
         let (lines, messages) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(from_library).lines() {
@@ -90,6 +97,7 @@ impl Stage {
             ids: HashMap::new(),
             seen: HashSet::new(),
             streams: Some((input, output)),
+            gate,
             session: None,
             searches: HashMap::new(),
             outcomes: HashMap::new(),
@@ -189,6 +197,10 @@ impl Stage {
             let sent = self.from_library.recv_timeout(LOOK);
             assert!(sent.is_err(), "the library sent {sent:?}");
             assert!(self.unread.is_empty(), "the library sent {:?}", self.unread);
+        } else if known("engineStopsReading") {
+            self.gate.shut(true);
+        } else if known("engineReadsOn") {
+            self.gate.shut(false);
         } else if known("engineEnds") {
             self.to_library = None;
         } else if known("inputClosed") {
