@@ -64,7 +64,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::Start { program, .. } => {
-                write!(f, "cannot start the engine {program:?}")
+                write!(f, "cannot start {}", program.to_string_lossy())
             }
         }
     }

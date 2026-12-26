@@ -175,6 +175,9 @@ impl<T> fmt::Debug for Pending<T> {
 ///
 /// A program that takes it more slowly than it comes misses some of it, but never the newest.
 /// Two of the same search share what comes; each message goes to one of them.
+///
+/// It can be sent to another thread, so that the search can have a time limit meanwhile: with
+/// [`Search::wait_timeout`](crate::Search::wait_timeout) here and the loop there.
 pub struct Progress(Arc<Call<SearchResult>>);
 
 impl Progress {

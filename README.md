@@ -72,11 +72,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - An error that the engine answers with fails that call alone. An engine that breaks the protocol
   or ends takes the session with it, and every call then fails with the same error.
 - Dropping a `Search` stops it. Dropping a `Session` ends the engine, and waits for that: two seconds
-  at most, then the engine is killed.
+  at most, then the engine is killed. Only the engine itself is, not what it may have started.
 - The library does not know the rules of Gungi. It checks what the engine sends against the schema
   of the protocol; what the program sends, the engine checks.
-- The engine is started from a `std::process::Command`, so its directory, its environment and, on
-  Windows, its flags (`CREATE_NO_WINDOW` for a program with windows of its own) can be set.
+- The engine is started from a `std::process::Command`, never through a shell. Its directory, its
+  environment and, on Windows, its flags can be set there: `CREATE_NO_WINDOW` keeps an engine of a
+  graphical program from opening a console.
 
 ## What is tested where
 
@@ -88,7 +89,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 All of it runs on x86-64 Linux, with the current Rust and with 1.85. Nobody has run it on macOS or
 Windows so far. The library has no code of its own for any system, and leaves starting, quoting
-arguments, pipes and killing to the standard library, which knows all three.
+arguments, pipes and killing to the standard library, which knows all three. On Windows a batch file
+is the exception to the rule about shells: the standard library runs it through `cmd.exe`, and
+refuses arguments that it cannot quote.
 
 ## For contributors
 

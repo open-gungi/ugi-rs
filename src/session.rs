@@ -180,7 +180,7 @@ impl Connecting {
         Ok(Session { engine, info })
     }
 
-    /// Whether [`wait`](Self::wait) would return at once.
+    /// Whether the engine has answered, or the start has failed.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.0

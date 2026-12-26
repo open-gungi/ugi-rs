@@ -270,76 +270,69 @@ fn misfit(what: &str) -> Result<(), Misfit> {
 }
 
 fn check(shape: &Shape, value: &Value) -> Result<(), Misfit> {
-    let (fits, expected) = match shape {
-        Shape::Bool => (value.is_boolean(), "a boolean"),
-        Shape::Text => (value.is_string(), "text"),
-        Shape::Name => (
-            value.as_str().is_some_and(|text| !text.is_empty()),
-            "a name",
-        ),
-        Shape::Move => (
-            value
-                .as_str()
-                .is_some_and(|text| text.parse::<Move>().is_ok()),
+    let text = value.as_str();
+    match shape {
+        Shape::Bool => expect(value.is_boolean(), "a boolean"),
+        Shape::Text => expect(value.is_string(), "text"),
+        Shape::Name => expect(text.is_some_and(|text| !text.is_empty()), "a name"),
+        Shape::Move => expect(
+            text.is_some_and(|text| text.parse::<Move>().is_ok()),
             "a move",
         ),
-        Shape::Word(words) => (
-            value.as_str().is_some_and(|text| words.contains(&text)),
-            "a word that belongs here",
+        Shape::Word(words) => expect(
+            text.is_some_and(|text| words.contains(&text)),
+            &format!("one of {}", words.join(", ")),
         ),
-        Shape::Winner => {
-            return if value.is_null() {
-                Ok(())
-            } else {
-                check(&COLOR, value)
-            };
-        }
-        Shape::Integer(least) => (
+        Shape::Winner if value.is_null() => Ok(()),
+        Shape::Winner => check(&COLOR, value),
+        Shape::Integer(least) => expect(
             value
                 .as_i64()
                 .is_some_and(|number| (*least..=GREATEST).contains(&number)),
-            "a whole number that belongs here",
+            if *least < 0 {
+                "a whole number"
+            } else {
+                "a whole number from 0"
+            },
         ),
-        Shape::Number => (value.is_number(), "a number"),
-        Shape::Chance => (
+        Shape::Number => expect(value.is_number(), "a number"),
+        Shape::Chance => expect(
             value
                 .as_f64()
                 .is_some_and(|number| (0.0..=1.0).contains(&number)),
             "a number from 0 to 1",
         ),
-        Shape::Scalar => (
+        Shape::Scalar => expect(
             value.is_boolean() || value.is_number() || value.is_string(),
             "a boolean, a number or text",
         ),
-        Shape::List(shape, least) => return check_list(shape, *least, value),
-        Shape::Set(shape) => {
-            check_list(shape, 0, value)?;
+        Shape::List(of, least) => {
+            let items = value.as_array().ok_or(" is not a list")?;
+            for (index, item) in items.iter().enumerate() {
+                check(of, item).map_err(|misfit| format!("[{index}]{misfit}"))?;
+            }
+            expect(items.len() >= *least, "long enough")
+        }
+        Shape::Set(of) => {
+            check(&Shape::List(of, 0), value)?;
             let items = value.as_array().map_or(&[][..], Vec::as_slice);
             let different: HashSet<_> = items.iter().map(Value::as_str).collect();
-            (different.len() == items.len(), "a list without repetitions")
+            expect(different.len() == items.len(), "without repetitions")
         }
         Shape::Object(fields, rule) => {
             let object = value.as_object().ok_or(" is not an object")?;
             check_fields(fields, object)?;
-            return rule(object);
+            rule(object)
         }
-    };
+    }
+}
+
+fn expect(fits: bool, expected: &str) -> Result<(), Misfit> {
     if fits {
         Ok(())
     } else {
         Err(format!(" is not {expected}"))
     }
-}
-
-fn check_list(shape: &Shape, least: usize, value: &Value) -> Result<(), Misfit> {
-    let items = value.as_array().ok_or(" is not a list")?;
-    if items.len() < least {
-        return misfit(" is too short");
-    }
-    for (index, item) in items.iter().enumerate() {
-        check(shape, item).map_err(|misfit| format!("[{index}]{misfit}"))?;
-    }
-    Ok(())
 }
 
 fn check_fields(fields: &[Field], object: &Object) -> Result<(), Misfit> {
