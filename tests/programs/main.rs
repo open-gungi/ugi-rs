@@ -5,7 +5,7 @@ use std::env::{consts, current_exe};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -16,19 +16,16 @@ use ugi_client::types::{
 };
 use ugi_client::{Connecting, Error, Search, Session};
 
-/// Cargo builds the examples for the tests, but does not say where they are.
+/// Cargo builds the examples for the tests, but does not say where they are: in a folder somewhere
+/// above that of the tests. How far above depends on the version of cargo.
 fn example(name: &str) -> PathBuf {
-    let tests = current_exe().unwrap();
-    let target = tests.parent().and_then(|deps| deps.parent()).unwrap();
-    let program = target
-        .join("examples")
-        .join(format!("{name}{}", consts::EXE_SUFFIX));
-    assert!(
-        program.exists(),
-        "`cargo build --examples` makes {}",
-        program.display()
-    );
-    program
+    let file = Path::new("examples").join(format!("{name}{}", consts::EXE_SUFFIX));
+    current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|folder| folder.join(&file))
+        .find(|program| program.exists())
+        .unwrap_or_else(|| panic!("`cargo build --examples` makes {}", file.display()))
 }
 
 fn engine(behaviour: &str) -> Command {
