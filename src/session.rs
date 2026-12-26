@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,10 +9,10 @@ use std::time::Duration;
 use crate::call::Pending;
 use crate::connection::Connection;
 use crate::error::Error;
+use crate::generated::{InitializeParams, LegalMovesParams, SetOptionsParams};
 use crate::search::Search;
 use crate::types::{
-    ClientInfo, InitializeParams, InitializeResult, LegalMovesParams, LegalMovesResult,
-    OptionValue, Position, Rules, SearchParams, SetOptionsParams,
+    ClientInfo, InitializeResult, LegalMovesResult, OptionValue, Position, Rules, SearchParams,
 };
 
 /// The versions of the protocol that this library speaks.
@@ -21,7 +22,7 @@ pub(crate) const VERSIONS: &[&str] = &["0.1"];
 ///
 /// Every method sends its message and returns at once with something to wait for. Several threads
 /// may use a session at the same time. Dropping it closes it, and waits until the engine has
-/// ended: at most two seconds, then it is killed.
+/// ended: at most two seconds, then it is killed. What the engine itself has started is not.
 #[derive(Debug)]
 pub struct Session {
     engine: Engine,
@@ -29,11 +30,18 @@ pub struct Session {
 }
 
 /// The connection to an engine, which ends with it.
-struct Engine(Arc<Connection>);
+struct Engine {
+    connection: Arc<Connection>,
+    /// Whether dropping it waits for the end of the engine.
+    waits: bool,
+}
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.0.close().wait();
+        let closed = self.connection.close();
+        if self.waits {
+            let _ = closed.wait();
+        }
     }
 }
 
@@ -46,9 +54,14 @@ impl fmt::Debug for Engine {
 impl Session {
     /// Starts an engine and begins a session with it.
     ///
-    /// The command may set anything but the standard streams, which are those of the protocol.
+    /// The command may set anything but the standard streams, which are those of the protocol. It
+    /// is never run by a shell. On Windows, where only a shell can run a batch file, that is an
+    /// error.
+    ///
     /// What the engine writes to its standard error goes to `stderr`, from a thread of its own:
-    /// [`std::io::sink()`] throws it away, [`std::io::stderr()`] passes it on.
+    /// [`std::io::sink()`] throws it away, [`std::io::stderr()`] passes it on. If `stderr` returns
+    /// an error or panics, it is dropped and gets nothing more. The session goes on: what the
+    /// engine writes there from then on is read and thrown away.
     ///
     /// # Panics
     ///
@@ -58,11 +71,18 @@ impl Session {
         client: ClientInfo,
         stderr: impl Write + Send + 'static,
     ) -> Connecting {
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+        let child = if cfg!(windows) && is_batch_file(command.get_program()) {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a batch file is run by a shell, which could take its arguments for commands",
+            ))
+        } else {
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        };
         Connecting(match child {
             Ok(child) => Ok(initialize(Connection::over_child(child, stderr), client)),
             Err(error) => Err(Error::Start {
@@ -87,6 +107,11 @@ impl Session {
             Connection::over_streams(input, output),
             client,
         )))
+    }
+
+    fn new(mut engine: Engine, info: InitializeResult) -> Self {
+        engine.waits = true;
+        Self { engine, info }
     }
 
     /// What the engine said about itself.
@@ -117,7 +142,7 @@ impl Session {
     /// Asks what the engine would play.
     #[must_use = "dropping a search stops it"]
     pub fn search(&self, params: &SearchParams) -> Search {
-        Search::start(Arc::clone(&self.engine.0), params)
+        Search::start(Arc::clone(&self.engine.connection), params)
     }
 
     /// Ends the session, and the engine: it is told to quit, and killed if it has not ended two
@@ -126,16 +151,24 @@ impl Session {
     /// The answer is how the engine's program ended, with its exit code. It is `None` if the engine
     /// had to be killed, and if the session did not start it.
     pub fn close(&self) -> Pending<Option<ExitStatus>> {
-        Pending::new(self.engine.0.close())
+        Pending::new(self.engine.connection.close())
     }
 
     fn request<T>(&self, method: &'static str, params: &impl serde::Serialize) -> Pending<T>
     where
         T: crate::check::FromEngine + Clone + Send + 'static,
     {
-        let (_, call) = self.engine.0.request(method, params);
+        let (_, call) = self.engine.connection.request(method, params);
         Pending::new(call)
     }
+}
+
+/// Whether Windows takes this for the name of a batch file. It does not look at the case of the
+/// letters, nor at dots and blanks at the end.
+fn is_batch_file(program: &OsStr) -> bool {
+    let name = program.to_string_lossy().to_lowercase();
+    let name = name.trim_end_matches(['.', ' ']);
+    [".bat", ".cmd"].iter().any(|end| name.ends_with(end))
 }
 
 fn initialize(
@@ -147,13 +180,18 @@ fn initialize(
         client,
     };
     let (_, call) = connection.request("initialize", &params);
-    (Engine(connection), Pending::new(call))
+    let engine = Engine {
+        connection,
+        waits: false,
+    };
+    (engine, Pending::new(call))
 }
 
 /// A session that begins: the engine has yet to say what it is.
 ///
-/// If that fails, or if this is dropped, the engine is ended before the call returns, as when a
-/// [`Session`] is dropped.
+/// If that fails, or if this is dropped, the engine is ended as by [`Session::close`], but nobody
+/// waits for it: it still has its two seconds. If the program itself ends before that, an engine
+/// that does not end by itself is left behind.
 #[derive(Debug)]
 #[must_use = "dropping it ends the engine"]
 pub struct Connecting(Result<(Engine, Pending<InitializeResult>), Error>);
@@ -166,19 +204,18 @@ impl Connecting {
     /// If the program could not be started, the engine refused, or the session ended.
     pub fn wait(self) -> Result<Session, Error> {
         let (engine, answer) = self.0?;
-        let info = answer.wait()?;
-        Ok(Session { engine, info })
+        answer.wait().map(|info| Session::new(engine, info))
     }
 
-    /// Waits for the session until this time limit, counted from now.
+    /// Waits for the session until this time limit, counted from now and not from the start.
     ///
     /// # Errors
     ///
-    /// As [`wait`](Self::wait), and [`Error::Timeout`] if the limit passes.
+    /// As [`wait`](Self::wait), and [`Error::Timeout`] as soon as the limit passes.
     pub fn wait_timeout(self, limit: Duration) -> Result<Session, Error> {
         let (engine, answer) = self.0?;
-        let info = answer.wait_timeout(limit)?;
-        Ok(Session { engine, info })
+        let info = answer.wait_timeout(limit);
+        info.map(|info| Session::new(engine, info))
     }
 
     /// Whether the engine has answered, or the start has failed.
@@ -187,5 +224,36 @@ impl Connecting {
         self.0
             .as_ref()
             .map_or(true, |(_, answer)| answer.is_finished())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_batch_file;
+
+    #[test]
+    fn batch_files() {
+        for name in [
+            "x.bat",
+            "x.cmd",
+            r"C:\a b\X.BAT",
+            "x.Cmd",
+            "x.bat.",
+            "x.bat ",
+            "x.cmd. . ",
+        ] {
+            assert!(is_batch_file(name.as_ref()), "{name:?}");
+        }
+        for name in [
+            "x",
+            "x.exe",
+            "bat",
+            "x.bat.exe",
+            r"C:\x.bat\engine",
+            "x.bats",
+            "",
+        ] {
+            assert!(!is_batch_file(name.as_ref()), "{name:?}");
+        }
     }
 }

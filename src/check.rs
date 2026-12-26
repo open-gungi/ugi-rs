@@ -475,6 +475,10 @@ impl FromEngine for () {
 
 fn read<T: DeserializeOwned>(shape: &Shape, value: Value) -> Result<T, Misfit> {
     check(shape, &value)?;
+    make(value)
+}
+
+fn make<T: DeserializeOwned>(value: Value) -> Result<T, Misfit> {
     serde_json::from_value(value).map_err(|error| format!(" does not fit: {error}"))
 }
 
@@ -490,9 +494,41 @@ macro_rules! from_engine {
 
 from_engine! {
     InitializeResult: INITIALIZE;
-    LegalMovesResult: LEGAL_MOVES;
     SearchResult: SEARCH;
     StopResult: STOP;
     ProgressParams: PROGRESS;
-    EngineError: ERROR;
+}
+
+impl FromEngine for LegalMovesResult {
+    fn read(mut value: Value) -> Result<Self, Misfit> {
+        check(&LEGAL_MOVES, &value)?;
+        tidy_status(&mut value);
+        make(value)
+    }
+}
+
+impl FromEngine for EngineError {
+    fn read(mut value: Value) -> Result<Self, Misfit> {
+        check(&ERROR, &value)?;
+        if let Some(Value::Object(data)) = value.get_mut("data") {
+            let fields = ERRORS.iter().find(|(kind, ..)| data["kind"] == *kind);
+            let fields = fields.map_or(&[][..], |(.., fields)| fields);
+            data.retain(|name, _| name == "kind" || fields.iter().any(|field| field.name == name));
+        }
+        if let Some(data) = value.get_mut("data") {
+            tidy_status(data);
+        }
+        make(value)
+    }
+}
+
+/// The types have a field for each that a value can have, and look at what is in it also where it
+/// means nothing. There the schema lets everything pass, so it is taken out: here the winner and
+/// the reason in a `status` that is not the end.
+fn tidy_status(value: &mut Value) {
+    if let Some(Value::Object(status)) = value.get_mut("status") {
+        if !is_over(status) {
+            status.retain(|name, _| name == "over");
+        }
+    }
 }

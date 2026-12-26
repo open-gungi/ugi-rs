@@ -32,7 +32,7 @@ pub mod error {
         }
     }
 }
-#[doc = "`ClientInfo`"]
+#[doc = "What the client says about itself."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ClientInfo {
@@ -40,7 +40,7 @@ pub struct ClientInfo {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
 }
-#[doc = "`Clock`"]
+#[doc = "The clocks of both players."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +48,7 @@ pub struct Clock {
     pub black: PlayerClock,
     pub white: PlayerClock,
 }
-#[doc = "`Color`"]
+#[doc = "A player."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -108,7 +108,7 @@ impl ::std::convert::TryFrom<::std::string::String> for Color {
         value.parse()
     }
 }
-#[doc = "`Drafting`"]
+#[doc = "Who may still place pieces in the draft."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -116,17 +116,21 @@ pub struct Drafting {
     pub black: bool,
     pub white: bool,
 }
-#[doc = "Section 9."]
+#[doc = "An error that an engine answers with. Section 9."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct EngineError {
     pub code: i64,
+    #[doc = "For programs."]
     pub data: ErrorData,
+    #[doc = "For people."]
     pub message: ::std::string::String,
 }
-#[doc = "`EngineInfo`"]
+#[doc = "What the engine says about itself."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct EngineInfo {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub author: ::std::option::Option<::std::string::String>,
@@ -136,10 +140,12 @@ pub struct EngineInfo {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
 }
-#[doc = "Section 8."]
+#[doc = "An option of the engine. Section 8."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct EngineOption {
+    #[doc = "The values of a `choice`."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub choices: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub default: OptionValue,
@@ -150,41 +156,49 @@ pub struct EngineOption {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub min: ::std::option::Option<OptionBound>,
     pub name: ::std::string::String,
-    #[doc = "boolean, integer, number, string, choice"]
+    #[doc = "`boolean`, `integer`, `number`, `string`, `choice`, or one of a later version."]
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
 }
-#[doc = "`ErrorData`"]
+#[doc = "What an error says to programs. The kind decides which of the other fields are there."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ErrorData {
+    #[doc = "The feature or the limit that the engine does not have."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub feature: ::std::option::Option<::std::string::String>,
+    #[doc = "The param that is missing, unknown or malformed."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub field: ::std::option::Option<::std::string::String>,
+    #[doc = "`only`, if the illegal move is in that list."]
     #[serde(
         rename = "in",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub in_: ::std::option::Option<::std::string::String>,
+    #[doc = "The place of the illegal move in its list, counted from 0."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub index: ::std::option::Option<u64>,
     pub kind: ErrorKind,
+    #[doc = "The illegal move."]
     #[serde(
         rename = "move",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub move_: ::std::option::Option<::std::string::String>,
+    #[doc = "The option that is unknown, or whose value does not fit."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub option: ::std::option::Option<::std::string::String>,
+    #[doc = "The setting of a ruleset that the engine cannot play."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub setting: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub status: ::std::option::Option<Status>,
 }
-#[doc = "`ErrorKind`"]
+#[doc = "What went wrong. Section 9."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -198,6 +212,7 @@ pub struct ErrorData {
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum ErrorKind {
     #[serde(rename = "parseError")]
     ParseError,
@@ -296,7 +311,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ErrorKind {
         value.parse()
     }
 }
-#[doc = "`Format`"]
+#[doc = "The start of the game and its highest tower. Section 5.1."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -310,6 +325,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ErrorKind {
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum Format {
     #[serde(rename = "intro")]
     Intro,
@@ -364,7 +380,7 @@ impl ::std::convert::TryFrom<::std::string::String> for Format {
         value.parse()
     }
 }
-#[doc = "`Hand`"]
+#[doc = "The pieces in a hand: how many of each, by their letters."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(transparent)]
@@ -392,7 +408,7 @@ impl
         Self(value)
     }
 }
-#[doc = "`Hands`"]
+#[doc = "The hands of both players."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -428,10 +444,12 @@ pub struct InitializeParams {
     pub client: ClientInfo,
     pub versions: ::std::vec::Vec<::std::string::String>,
 }
-#[doc = "`InitializeResult`"]
+#[doc = "What an engine is, and what it can do. Section 4.1."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct InitializeResult {
+    #[doc = "Whether a ruleset may be given by its settings."]
     #[serde(
         rename = "customRules",
         default,
@@ -439,12 +457,14 @@ pub struct InitializeResult {
     )]
     pub custom_rules: ::std::option::Option<bool>,
     pub engine: EngineInfo,
-    #[doc = "ponder, lines, only, seed"]
+    #[doc = "Some of `ponder`, `lines`, `only`, `seed`."]
     pub features: ::std::vec::Vec<::std::string::String>,
-    #[doc = "timeMs, nodes, depth, clock"]
+    #[doc = "The limits that it knows, besides `infinite`: `timeMs`, `nodes`, `depth`, `clock`."]
     pub limits: ::std::vec::Vec<::std::string::String>,
     pub options: ::std::vec::Vec<EngineOption>,
+    #[doc = "The formats and rulesets that it plays."]
     pub rules: ::std::vec::Vec<SupportedRules>,
+    #[doc = "The version of the protocol that the session uses."]
     pub version: ::std::string::String,
 }
 #[doc = "`LegalMovesParams`"]
@@ -455,28 +475,36 @@ pub struct LegalMovesParams {
     pub position: Position,
     pub rules: Rules,
 }
-#[doc = "`LegalMovesResult`"]
+#[doc = "The legal moves in a position. Section 4.3."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LegalMovesResult {
+    #[doc = "None after the end of the game."]
     pub moves: ::std::vec::Vec<::std::string::String>,
     pub status: Status,
+    #[doc = "Who is to move. Nobody after the end of the game."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub turn: ::std::option::Option<Color>,
 }
-#[doc = "Section 4.5."]
+#[doc = "A search ends when it reaches the first of these. There has to be one. Section 4.5."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[doc = "The clocks, from which the engine chooses its own time."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub clock: ::std::option::Option<Clock>,
+    #[doc = "The number of moves by either side."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub depth: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "`true`: until it is stopped. This goes with no other limit."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub infinite: ::std::option::Option<bool>,
+    #[doc = "What a node is, each engine decides."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub nodes: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "The time for this search, in milliseconds."]
     #[serde(
         rename = "timeMs",
         default,
@@ -495,15 +523,16 @@ impl ::std::default::Default for Limits {
         }
     }
 }
-#[doc = "`Line`"]
+#[doc = "A line that the engine expects."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Line {
     pub moves: ::std::vec::Vec<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub score: ::std::option::Option<Score>,
 }
-#[doc = "`OptionBound`"]
+#[doc = "The least or the greatest value of an option."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -563,7 +592,7 @@ impl ::std::convert::From<f64> for OptionBound {
         Self::Number(value)
     }
 }
-#[doc = "`OptionValue`"]
+#[doc = "The value of an option."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -598,52 +627,19 @@ impl ::std::convert::From<f64> for OptionValue {
         Self::Number(value)
     }
 }
-#[doc = "`PingParams`"]
-#[doc = r""]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct PingParams {}
-impl ::std::default::Default for PingParams {
-    fn default() -> Self {
-        Self {}
-    }
-}
-#[doc = "`PingResult`"]
-#[doc = r""]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
-#[serde(transparent)]
-pub struct PingResult(pub ::serde_json::Map<::std::string::String, ::serde_json::Value>);
-impl ::std::ops::Deref for PingResult {
-    type Target = ::serde_json::Map<::std::string::String, ::serde_json::Value>;
-    fn deref(&self) -> &::serde_json::Map<::std::string::String, ::serde_json::Value> {
-        &self.0
-    }
-}
-impl ::std::convert::From<PingResult>
-    for ::serde_json::Map<::std::string::String, ::serde_json::Value>
-{
-    fn from(value: PingResult) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
-    for PingResult
-{
-    fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
-        Self(value)
-    }
-}
-#[doc = "`PlayerClock`"]
+#[doc = "The clock of one player, in milliseconds."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerClock {
+    #[doc = "The time for each move once the remaining time is used up."]
     #[serde(
         rename = "byoyomiMs",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub byoyomi_ms: ::std::option::Option<u64>,
+    #[doc = "What is added after each move."]
     #[serde(
         rename = "incrementMs",
         default,
@@ -662,52 +658,37 @@ pub struct PonderHitParams {
     pub clock: ::std::option::Option<Clock>,
     pub search: Id,
 }
-#[doc = "`PonderHitResult`"]
-#[doc = r""]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
-#[serde(transparent)]
-pub struct PonderHitResult(pub ::serde_json::Map<::std::string::String, ::serde_json::Value>);
-impl ::std::ops::Deref for PonderHitResult {
-    type Target = ::serde_json::Map<::std::string::String, ::serde_json::Value>;
-    fn deref(&self) -> &::serde_json::Map<::std::string::String, ::serde_json::Value> {
-        &self.0
-    }
-}
-impl ::std::convert::From<PonderHitResult>
-    for ::serde_json::Map<::std::string::String, ::serde_json::Value>
-{
-    fn from(value: PonderHitResult) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
-    for PonderHitResult
-{
-    fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
-        Self(value)
-    }
-}
-#[doc = "Section 6."]
+#[doc = "A position, as the whole game that led to it. Section 6."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Position {
-    #[doc = "Moves of section 6.4. Text that is none is no error of the message: the engine answers illegalMove."]
+    #[doc = "All moves from the start. The engine judges them."]
     pub moves: ::std::vec::Vec<::std::string::String>,
+    #[doc = "Another start than that of the format."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub start: ::std::option::Option<Start>,
 }
-#[doc = "`ProgressParams`"]
+#[doc = "What a search has found so far. Section 4.6."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ProgressParams {
+    #[doc = "The lines that it looks at, the best first."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub lines: ::std::option::Option<::std::vec::Vec<Line>>,
-    pub search: Id,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub stats: ::std::option::Option<Stats>,
 }
-#[doc = "Section 5."]
+impl ::std::default::Default for ProgressParams {
+    fn default() -> Self {
+        Self {
+            lines: Default::default(),
+            stats: Default::default(),
+        }
+    }
+}
+#[doc = "The rules of the game. Section 5."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -715,7 +696,7 @@ pub struct Rules {
     pub format: Format,
     pub ruleset: Ruleset,
 }
-#[doc = "`Ruleset`"]
+#[doc = "A ruleset by its name, or by its settings if the engine takes them. Section 5.2."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -733,32 +714,38 @@ impl ::std::convert::From<RulesetSettings> for Ruleset {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RulesetSettings {
+    #[doc = "Which enemy pieces in a tower change sides when a Tactician betrays them."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub betrayal: ::std::option::Option<RulesetSettingsBetrayal>,
+    #[doc = "How a player says that they have placed enough."]
     #[serde(
         rename = "draftDone",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub draft_done: ::std::option::Option<RulesetSettingsDraftDone>,
+    #[doc = "When the draft ends."]
     #[serde(
         rename = "draftEnd",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub draft_end: ::std::option::Option<RulesetSettingsDraftEnd>,
+    #[doc = "Whether a move may leave the own Marshal to be taken."]
     #[serde(
         rename = "exposeMarshal",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub expose_marshal: ::std::option::Option<bool>,
+    #[doc = "Who moves first after the draft."]
     #[serde(
         rename = "firstMove",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub first_move: ::std::option::Option<RulesetSettingsFirstMove>,
+    #[doc = "The number of moves by either side after which the game is a draw."]
     #[serde(
         rename = "plyLimit",
         default,
@@ -778,7 +765,7 @@ impl ::std::default::Default for RulesetSettings {
         }
     }
 }
-#[doc = "`RulesetSettingsBetrayal`"]
+#[doc = "Which enemy pieces in a tower change sides when a Tactician betrays them."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -792,6 +779,7 @@ impl ::std::default::Default for RulesetSettings {
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum RulesetSettingsBetrayal {
     #[serde(rename = "all")]
     All,
@@ -842,7 +830,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsBetrayal 
         value.parse()
     }
 }
-#[doc = "`RulesetSettingsDraftDone`"]
+#[doc = "How a player says that they have placed enough."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -856,6 +844,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsBetrayal 
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum RulesetSettingsDraftDone {
     #[serde(rename = "own-turn")]
     OwnTurn,
@@ -902,7 +891,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsDraftDone
         value.parse()
     }
 }
-#[doc = "`RulesetSettingsDraftEnd`"]
+#[doc = "When the draft ends."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -916,6 +905,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsDraftDone
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum RulesetSettingsDraftEnd {
     #[serde(rename = "second-player-done")]
     SecondPlayerDone,
@@ -966,7 +956,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsDraftEnd 
         value.parse()
     }
 }
-#[doc = "`RulesetSettingsFirstMove`"]
+#[doc = "Who moves first after the draft."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -980,6 +970,7 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsDraftEnd 
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum RulesetSettingsFirstMove {
     #[serde(rename = "first-player")]
     FirstPlayer,
@@ -1034,14 +1025,18 @@ impl ::std::convert::TryFrom<::std::string::String> for RulesetSettingsFirstMove
         value.parse()
     }
 }
-#[doc = "Section 7."]
+#[doc = "What a line is worth to the player who is to move. Section 7."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Score {
+    #[doc = "100 is about one Soldier."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cp: ::std::option::Option<i64>,
+    #[doc = "3: they take the Marshal or mate within 3 moves by either side. -2: they are mated within 2."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub mate: ::std::option::Option<i64>,
+    #[doc = "The chances of a win, a draw and a loss, each from 0 to 1."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wdl: ::std::option::Option<[f64; 3usize]>,
 }
@@ -1054,31 +1049,39 @@ impl ::std::default::Default for Score {
         }
     }
 }
-#[doc = "`SearchParams`"]
+#[doc = "What to search, and for how long. Section 4.4."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SearchParams {
+    #[doc = "The same text stands for the same game. Without it the search stands alone."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub game: ::std::option::Option<::std::string::String>,
     pub limits: Limits,
+    #[doc = "How many different first moves to report."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub lines: ::std::option::Option<::std::num::NonZeroU64>,
+    #[doc = "The first moves to choose from."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub only: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "`true`: the engine thinks in the opponent's time, and the limits do not count yet."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub ponder: ::std::option::Option<bool>,
     pub position: Position,
+    #[doc = "`false`: the engine sends no progress."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub progress: ::std::option::Option<bool>,
     pub rules: Rules,
+    #[doc = "The same seed gives the same answer, if the engine works with one thread."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub seed: ::std::option::Option<i64>,
 }
-#[doc = "`SearchResult`"]
+#[doc = "What the engine would play. Section 4.4."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SearchResult {
+    #[doc = "The first one begins with the move."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub lines: ::std::option::Option<::std::vec::Vec<Line>>,
     #[serde(rename = "move")]
@@ -1093,39 +1096,16 @@ pub struct SearchResult {
 pub struct SetOptionsParams {
     pub options: ::std::collections::HashMap<::std::string::String, OptionValue>,
 }
-#[doc = "`SetOptionsResult`"]
-#[doc = r""]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
-#[serde(transparent)]
-pub struct SetOptionsResult(pub ::serde_json::Map<::std::string::String, ::serde_json::Value>);
-impl ::std::ops::Deref for SetOptionsResult {
-    type Target = ::serde_json::Map<::std::string::String, ::serde_json::Value>;
-    fn deref(&self) -> &::serde_json::Map<::std::string::String, ::serde_json::Value> {
-        &self.0
-    }
-}
-impl ::std::convert::From<SetOptionsResult>
-    for ::serde_json::Map<::std::string::String, ::serde_json::Value>
-{
-    fn from(value: SetOptionsResult) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
-    for SetOptionsResult
-{
-    fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
-        Self(value)
-    }
-}
-#[doc = "Section 6.2."]
+#[doc = "Another start of a game. Section 6.2."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
+    #[doc = "The ranks from 9 down to 1. [`Board`](crate::Board) reads and writes it."]
     pub board: ::std::string::String,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub drafting: ::std::option::Option<Drafting>,
+    #[doc = "Who began the draft."]
     #[serde(
         rename = "firstPlayer",
         default,
@@ -1133,13 +1113,15 @@ pub struct Start {
     )]
     pub first_player: ::std::option::Option<Color>,
     pub hands: Hands,
+    #[doc = "How many moves were made before."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub ply: ::std::option::Option<u64>,
     pub turn: Color,
 }
-#[doc = "`Stats`"]
+#[doc = "What a search has cost so far."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Stats {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub depth: ::std::option::Option<u64>,
@@ -1161,9 +1143,10 @@ impl ::std::default::Default for Stats {
         }
     }
 }
-#[doc = "Section 5.4. `winner` and `reason` are there if `over` is true; `winner` is null for a draw."]
+#[doc = "Whether the game is over. If it is, there is a reason, and no winner means a draw. Section 5.4."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Status {
     pub over: bool,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -1171,7 +1154,7 @@ pub struct Status {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub winner: ::std::option::Option<Color>,
 }
-#[doc = "`StatusReason`"]
+#[doc = "Why the game ended. Section 5.4."]
 #[doc = r""]
 #[derive(
     :: serde :: Deserialize,
@@ -1185,6 +1168,7 @@ pub struct Status {
     PartialEq,
     PartialOrd,
 )]
+#[non_exhaustive]
 pub enum StatusReason {
     #[serde(rename = "marshal-captured")]
     MarshalCaptured,
@@ -1256,15 +1240,18 @@ pub struct StopParams {
     pub discard: ::std::option::Option<bool>,
     pub search: Id,
 }
-#[doc = "`StopResult`"]
+#[doc = "The answer to a stop. Section 4.7."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct StopResult {
+    #[doc = "Whether there was a search to stop."]
     pub stopped: bool,
 }
-#[doc = "`SupportedRules`"]
+#[doc = "A format and a ruleset that the engine plays."]
 #[doc = r""]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SupportedRules {
     pub format: ::std::string::String,
     pub ruleset: ::std::string::String,

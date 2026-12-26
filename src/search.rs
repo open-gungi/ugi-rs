@@ -5,9 +5,8 @@ use std::time::Duration;
 use crate::call::{Call, Pending, Progress};
 use crate::connection::Connection;
 use crate::error::Error;
-use crate::types::{
-    Clock, Id, PonderHitParams, SearchParams, SearchResult, StopParams, StopResult,
-};
+use crate::generated::{Id, PonderHitParams, StopParams};
+use crate::types::{Clock, SearchParams, SearchResult, StopResult};
 
 /// A search that the engine runs.
 ///
@@ -45,7 +44,7 @@ impl Search {
         self.call.wait()
     }
 
-    /// Waits for the result until this time limit, counted from now.
+    /// Waits for the result until this time limit, counted from now and not from the call.
     ///
     /// # Errors
     ///

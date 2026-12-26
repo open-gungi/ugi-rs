@@ -3,8 +3,10 @@
 //! One thread reads what the engine says, one writes to it, one copies its standard error, and
 //! one sees to its end. None of them waits for another, or for the program.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -26,8 +28,14 @@ const MOST_BYTES: usize = 1 << 20;
 /// How long an engine has to end by itself.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// How long to read what an engine has written before it ended.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
 /// How often to look whether a program that should end has ended.
 const LOOK: Duration = Duration::from_millis(5);
+
+/// How often to look whether a program still runs while calls wait for it.
+const WATCH: Duration = Duration::from_millis(100);
 
 const QUIT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"quit\"}\n";
 
@@ -73,20 +81,21 @@ impl Connection {
     }
 
     /// Starts the threads for a program whose standard streams are all pipes.
-    pub(crate) fn over_child(
-        mut child: Child,
-        mut stderr: impl Write + Send + 'static,
-    ) -> Arc<Self> {
+    pub(crate) fn over_child(mut child: Child, stderr: impl Write + Send + 'static) -> Arc<Self> {
         let input = child.stdout.take().expect("stdout is a pipe");
         let output = child.stdin.take().expect("stdin is a pipe");
         let mut errors = child.stderr.take().expect("stderr is a pipe");
         let connection = Self::start(input, output, 2);
         connection.spawn(move |connection| {
-            // The engine must not wait for a program that does not want the text any more.
-            if io::copy(&mut errors, &mut stderr).is_err() {
+            let copied = panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut stderr = stderr;
+                io::copy(&mut errors, &mut stderr).and_then(|_| stderr.flush())
+            }));
+            // The engine must not wait for a writer that has failed. Whether by an error or by a
+            // panic, it is gone, and nobody wants the rest.
+            if !matches!(copied, Ok(Ok(()))) {
                 let _ = io::copy(&mut errors, &mut io::sink());
             }
-            drop(stderr);
             connection.output_ended(connection.lock());
         });
         connection.spawn(|connection| connection.see_to_the_end(Some(child)));
@@ -147,6 +156,10 @@ impl Connection {
             Ok(line) => {
                 let any_call: Arc<dyn AnyCall> = call.clone();
                 state.open.insert(id, (method, any_call));
+                if state.open.len() == 1 {
+                    // From now on somebody waits for the engine.
+                    self.changed.notify_all();
+                }
                 if let Some(to_engine) = &state.to_engine {
                     // The thread that writes is gone only if the engine is; the call ends with it.
                     let _ = to_engine.send(line);
@@ -229,7 +242,8 @@ impl Connection {
 
     fn receive(&self, line: &[u8]) -> Result<(), Misfit> {
         let text = std::str::from_utf8(line).map_err(|error| error.to_string())?;
-        let message: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let text = without_minus_zero(text.as_bytes());
+        let message: Value = serde_json::from_slice(&text).map_err(|error| error.to_string())?;
         let Value::Object(mut message) = message else {
             return Err("no object".to_owned());
         };
@@ -241,7 +255,7 @@ impl Connection {
         }
         match message.get("method") {
             Some(Value::String(method)) if method == "progress" => {
-                self.receive_progress(message.remove("params").unwrap_or_default())
+                self.receive_progress(message.remove("params").unwrap_or_default(), line.len())
             }
             Some(Value::String(_)) => Ok(()),
             _ => Err("neither an id nor a method".to_owned()),
@@ -266,14 +280,14 @@ impl Connection {
         Ok(())
     }
 
-    fn receive_progress(&self, params: Value) -> Result<(), Misfit> {
+    fn receive_progress(&self, params: Value, bytes: usize) -> Result<(), Misfit> {
         let search = params.get("search").ok_or("progress without a search")?;
         let (_, method, call) = self.find(search)?;
         if method != "search" {
             return Err("progress of something that is no search".to_owned());
         }
         let progress = ProgressParams::read(params).map_err(|misfit| format!("params{misfit}"))?;
-        call.add_progress(progress);
+        call.add_progress(progress, bytes);
         Ok(())
     }
 
@@ -293,27 +307,36 @@ impl Connection {
         self.changed.notify_all();
     }
 
-    /// Waits until the engine is to end, and for its end. If that takes too long, it is killed, and
-    /// has no status.
+    /// Ends the session when the engine has ended, and the engine when the session has: if that
+    /// takes too long, it is killed, and has no status.
     fn see_to_the_end(&self, mut child: Option<Child>) {
         let mut state = self.lock();
-        while state.to_engine.is_some() {
-            state = self.changed.wait(state).expect("nothing panics in here");
-        }
-        let deadline = Instant::now() + GRACE;
         let mut status = None;
-        while Instant::now() < deadline {
-            if let Some(child) = &mut child {
-                status = child.try_wait().ok().flatten();
+        while state.to_engine.is_some() && status.is_none() {
+            // Most often the end of a program is the end of its output. But its pipes may live on
+            // in the hands of another program that it has started.
+            state = if child.is_some() && !state.open.is_empty() {
+                self.wait(state, WATCH)
+            } else {
+                self.changed.wait(state).expect("nothing panics in here")
+            };
+            status = status_of(&mut child);
+        }
+        self.hang_up(&mut state);
+
+        let deadline = Instant::now() + GRACE;
+        while status.is_none()
+            && (child.is_some() || state.outputs > 0)
+            && Instant::now() < deadline
+        {
+            state = self.wait(state, LOOK);
+            status = status_of(&mut child);
+        }
+        if status.is_some() {
+            let deadline = Instant::now() + LAST_WORDS;
+            while state.outputs > 0 && Instant::now() < deadline {
+                state = self.wait(state, LAST_WORDS);
             }
-            let ended = status.is_some() || child.is_none();
-            if ended && state.outputs == 0 {
-                break;
-            }
-            (state, _) = self
-                .changed
-                .wait_timeout(state, LOOK)
-                .expect("nothing panics in here");
         }
         drop(state);
         if let (Some(child), None) = (&mut child, status) {
@@ -323,6 +346,41 @@ impl Connection {
         self.end(&Error::Ended { status });
         self.gone.finish(Ok(status));
     }
+
+    /// Waits until something has changed, or for this time.
+    fn wait<'a>(&self, state: MutexGuard<'a, State>, time: Duration) -> MutexGuard<'a, State> {
+        let waited = self.changed.wait_timeout(state, time);
+        waited.expect("nothing panics in here").0
+    }
+}
+
+/// How the program has ended, if it has.
+fn status_of(child: &mut Option<Child>) -> Option<ExitStatus> {
+    child.as_mut()?.try_wait().ok()?
+}
+
+/// `serde_json` makes a fraction of `-0`, as of `-0.0`. But only the second is written as one: the
+/// first is an integer, and does not need its sign.
+fn without_minus_zero(line: &[u8]) -> Cow<'_, [u8]> {
+    let mut line = Cow::Borrowed(line);
+    if !line.windows(2).any(|pair| pair == b"-0") {
+        return line;
+    }
+    let mut in_text = false;
+    let mut at = 0;
+    while at < line.len() {
+        let in_exponent = matches!(line[..at], [.., b'e' | b'E']);
+        match line[at..] {
+            // The next one is escaped, whatever it is.
+            [b'\\', ..] if in_text => at += 1,
+            [b'"', ..] => in_text = !in_text,
+            [b'-', b'0', b'0'..=b'9' | b'.' | b'e' | b'E', ..] => {}
+            [b'-', b'0', ..] if !in_text && !in_exponent => line.to_mut()[at] = b' ',
+            _ => {}
+        }
+        at += 1;
+    }
+    line
 }
 
 /// The line for a request, if it may be sent.

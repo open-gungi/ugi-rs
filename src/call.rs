@@ -11,8 +11,10 @@ use crate::check::{FromEngine, Misfit};
 use crate::error::Error;
 use crate::types::{ProgressParams, SearchResult};
 
-/// How much progress waits at most for a program that does not take it.
+/// How much progress of a search waits at most for a program that does not take it: messages, and
+/// the bytes of their lines.
 const MOST_PROGRESS: usize = 256;
+const MOST_PROGRESS_BYTES: usize = 16 << 20;
 
 pub(crate) struct Call<T> {
     state: Mutex<State<T>>,
@@ -21,7 +23,17 @@ pub(crate) struct Call<T> {
 
 struct State<T> {
     outcome: Option<Result<T, Error>>,
-    progress: VecDeque<ProgressParams>,
+    /// Each with the length of its line.
+    progress: VecDeque<(ProgressParams, usize)>,
+    progress_bytes: usize,
+}
+
+impl<T> State<T> {
+    fn take_progress(&mut self) -> Option<ProgressParams> {
+        let (progress, bytes) = self.progress.pop_front()?;
+        self.progress_bytes -= bytes;
+        Some(progress)
+    }
 }
 
 impl<T: Clone> Call<T> {
@@ -30,6 +42,7 @@ impl<T: Clone> Call<T> {
             state: Mutex::new(State {
                 outcome: None,
                 progress: VecDeque::new(),
+                progress_bytes: 0,
             }),
             changed: Condvar::new(),
         })
@@ -74,15 +87,16 @@ impl<T: Clone> Call<T> {
     }
 
     /// Adds progress, unless the call has ended. If too much waits, the oldest goes.
-    pub(crate) fn add_progress(&self, progress: ProgressParams) {
+    pub(crate) fn add_progress(&self, progress: ProgressParams, bytes: usize) {
         let mut state = self.lock();
         if state.outcome.is_some() {
             return;
         }
-        if state.progress.len() == MOST_PROGRESS {
-            state.progress.pop_front();
+        state.progress_bytes += bytes;
+        while state.progress.len() >= MOST_PROGRESS || state.progress_bytes > MOST_PROGRESS_BYTES {
+            state.take_progress();
         }
-        state.progress.push_back(progress);
+        state.progress.push_back((progress, bytes));
         self.changed.notify_all();
     }
 
@@ -90,7 +104,7 @@ impl<T: Clone> Call<T> {
     fn next_progress(&self) -> Option<ProgressParams> {
         let mut state = self.lock();
         loop {
-            if let Some(progress) = state.progress.pop_front() {
+            if let Some(progress) = state.take_progress() {
                 return Some(progress);
             }
             if state.outcome.is_some() {
@@ -106,7 +120,7 @@ pub(crate) trait AnyCall: Send + Sync {
     /// Ends the call with this result, if it fits.
     fn answer(&self, result: Value) -> Result<(), Misfit>;
     fn fail(&self, error: Error);
-    fn add_progress(&self, progress: ProgressParams);
+    fn add_progress(&self, progress: ProgressParams, bytes: usize);
 }
 
 impl<T: FromEngine + Clone + Send> AnyCall for Call<T> {
@@ -119,8 +133,8 @@ impl<T: FromEngine + Clone + Send> AnyCall for Call<T> {
         self.finish(Err(error));
     }
 
-    fn add_progress(&self, progress: ProgressParams) {
-        self.add_progress(progress);
+    fn add_progress(&self, progress: ProgressParams, bytes: usize) {
+        self.add_progress(progress, bytes);
     }
 }
 
@@ -144,7 +158,7 @@ impl<T: Clone> Pending<T> {
         self.0.wait()
     }
 
-    /// Waits for the answer until this time limit, counted from now.
+    /// Waits for the answer until this time limit, counted from now and not from the call.
     ///
     /// # Errors
     ///

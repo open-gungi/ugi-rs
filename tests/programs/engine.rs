@@ -1,7 +1,7 @@
 //! The engine of the tests. It knows no rules, and its first argument says how it behaves.
 
 use std::io::{self, Write};
-use std::process::{Command, Stdio, exit, id};
+use std::process::{self, Command, Stdio, exit};
 use std::thread::{park, sleep};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let behaviour = args.first().map_or("well", String::as_str);
     if behaviour == "sleep" {
-        return sleep(Duration::from_secs(4));
+        return sleep(Duration::from_secs(5));
     }
     let mut running = None;
     let mut lines = io::stdin().lines();
@@ -20,15 +20,21 @@ fn main() {
         let message: Value = serde_json::from_str(&line).unwrap();
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str().unwrap() {
+            "initialize" if behaviour.starts_with("answers nothing") => {
+                eprintln!("{}", process::id());
+            }
             "initialize" => {
+                let helper = match behaviour {
+                    "leaves an heir" => Some(start_helper(&[Stdio::null, Stdio::null])),
+                    _ if behaviour.ends_with("beside a child") => {
+                        Some(start_helper(&[Stdio::inherit, Stdio::inherit]))
+                    }
+                    _ => None,
+                };
                 if behaviour == "writes errors" {
                     write_errors();
                 }
-                let mut process = id_of_process();
-                if behaviour == "leaves an heir" {
-                    process = leave_heir();
-                }
-                answer(id, &info(&args[args.len().min(1)..], &process));
+                answer(id, &info(&args[args.len().min(1)..], helper));
                 if behaviour == "reads late" {
                     read_late(lines);
                 }
@@ -36,6 +42,12 @@ fn main() {
             }
             "ping" | "setOptions" | "ponderHit" => answer(id, &json!({})),
             "search" if behaviour == "crashes" => exit(3),
+            "search" if behaviour == "crashes beside a child" => {
+                progress(id, 1);
+                exit(3);
+            }
+            "search" if behaviour == "kills itself" => kill_itself(),
+            "search" if running.is_some() => refuse(id, 7, "busy"),
             "search" => {
                 let count = if behaviour == "floods" { 20_000 } else { 2 };
                 for nodes in 1..=count {
@@ -52,8 +64,10 @@ fn main() {
             }
             "stop" => {
                 let search = running.take_if(|search| *search == params["search"]);
-                if let Some(search) = &search {
-                    answer(search, &result());
+                match &search {
+                    Some(search) if params["discard"] == true => refuse(search, 8, "cancelled"),
+                    Some(search) => answer(search, &result()),
+                    None => {}
                 }
                 answer(id, &json!({"stopped": search.is_some()}));
             }
@@ -61,16 +75,27 @@ fn main() {
             _ => {}
         }
     }
-    if behaviour == "stays" {
-        stay();
+    match behaviour {
+        "stays" | "answers nothing and stays" => stay(),
+        "answers nothing" => {
+            sleep(Duration::from_millis(500));
+            eprintln!("ended by itself");
+        }
+        _ => {}
     }
 }
 
-fn info(args: &[String], process: &str) -> Value {
+fn info(args: &[String], helper: Option<u32>) -> Value {
+    // Where the tests find what they ask for.
+    let engine = json!({
+        "name": "Test engine",
+        "version": process::id().to_string(),
+        "author": json!(args).to_string(),
+        "url": helper.map_or_else(String::new, |helper| helper.to_string()),
+    });
     json!({
         "version": "0.1",
-        // Where the tests find what they ask for.
-        "engine": {"name": "Test engine", "author": json!(args).to_string(), "version": process},
+        "engine": engine,
         "rules": [{"format": "advanced", "ruleset": "ligungi-0.26"}],
         "limits": ["timeMs"],
         "features": [],
@@ -80,10 +105,6 @@ fn info(args: &[String], process: &str) -> Value {
 
 fn result() -> Value {
     json!({"move": "P*e3", "lines": [{"moves": ["P*e3", "P*e7"]}]})
-}
-
-fn id_of_process() -> String {
-    id().to_string()
 }
 
 fn after_the_handshake(behaviour: &str) {
@@ -101,7 +122,7 @@ fn after_the_handshake(behaviour: &str) {
             write_padding();
         }
         "is deaf" => stay(),
-        "ends early" | "leaves an heir" => exit(0),
+        "ends early" | "leaves an heir" | "ends beside a child" => exit(0),
         _ => {}
     }
 }
@@ -137,14 +158,21 @@ fn write_errors() {
     }
 }
 
-/// Starts a process that keeps the standard output open for a while.
-fn leave_heir() -> String {
-    let heir = Command::new(std::env::current_exe().unwrap())
+/// Starts a program that gets the standard output, and these for its standard input and standard
+/// error, and ends by itself after a while.
+fn start_helper([input, errors]: &[fn() -> Stdio; 2]) -> u32 {
+    let helper = Command::new(std::env::current_exe().unwrap())
         .arg("sleep")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdin(input())
+        .stderr(errors())
         .spawn();
-    heir.unwrap().id().to_string()
+    helper.unwrap().id()
+}
+
+fn kill_itself() -> ! {
+    let kill = format!("kill -9 {}", process::id());
+    let _ = Command::new("sh").args(["-c", &kill]).status();
+    stay();
 }
 
 fn stay() -> ! {
@@ -161,6 +189,11 @@ fn progress(search: &Value, nodes: u32) {
 
 fn answer(id: &Value, result: &Value) {
     say(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+fn refuse(id: &Value, code: i64, kind: &str) {
+    let error = json!({"code": code, "message": kind, "data": {"kind": kind}});
+    say(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
 }
 
 fn say(message: &Value) {

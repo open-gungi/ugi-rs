@@ -1,11 +1,7 @@
-//! Section 3.2 of `client.md`.
+//! Section 3.2 of `client.md`. The list `params` is tested in `src/types.rs`, since the types of
+//! some params are not public.
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use ugi_client::types::{
-    LegalMovesParams, PonderHitParams, SearchParams, SetOptionsParams, StopParams,
-};
 use ugi_client::{Action, Betray, Board, Move, Square};
 
 use crate::stage::{Stage, assert_like, spec, typed};
@@ -195,26 +191,6 @@ fn more_results() {
     result("Error", &error(json!(-32602), field), false);
     let option = json!({"kind": "invalidOption"});
     result("Error", &error(json!(10), option), false);
-}
-
-#[test]
-fn params() {
-    fn there_and_back<T: Serialize + DeserializeOwned>(value: &Value) -> Value {
-        // Through text, as in a message.
-        serde_json::from_str(&serde_json::to_string(&typed::<T>(value)).unwrap()).unwrap()
-    }
-    for vector in vectors("params") {
-        let value = &vector["value"];
-        let again = match vector["type"].as_str().unwrap() {
-            "SearchParams" => there_and_back::<SearchParams>(value),
-            "LegalMovesParams" => there_and_back::<LegalMovesParams>(value),
-            "SetOptionsParams" => there_and_back::<SetOptionsParams>(value),
-            "PonderHitParams" => there_and_back::<PonderHitParams>(value),
-            "StopParams" => there_and_back::<StopParams>(value),
-            kind => panic!("unknown type {kind}"),
-        };
-        assert_eq!(&again, value);
-    }
 }
 
 fn betray_to_json(betray: Betray) -> Value {

@@ -1,13 +1,15 @@
 # ugi-client
 
-A Rust library for programs that use Gungi engines. It speaks the Universal Gungi Interface (UGI):
-it starts an engine, asks it for moves, and stops it. The protocol is in `spec/ugi.md`.
+A Rust library for programs that use Gungi engines. It speaks the
+[Universal Gungi Interface](https://github.com/open-gungi/ugi/blob/main/ugi.md) (UGI): it starts an
+engine, asks it for moves, and stops it.
 
 This is version 0.1, a draft like the protocol itself. Anything may still change.
 
 ## Adding it
 
-The crate is not published yet. With a copy of this repository beside your own:
+The crate is not published yet. With a copy of [its repository](https://github.com/open-gungi/ugi-rs)
+beside your own:
 
 ```toml
 [dependencies]
@@ -65,23 +67,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## What to know
 
-- Every method of a session sends its message and returns at once. What it gives has `wait()`,
-  `wait_timeout()` and `is_finished()`.
-- There is no async runtime in it. A session has four threads of its own, and any number of the
-  program's threads can use it at the same time.
-- An error that the engine answers with fails that call alone. An engine that breaks the protocol
-  or ends takes the session with it, and every call then fails with the same error.
-- Dropping a `Search` stops it. Dropping a `Session` ends the engine, and waits for that: two seconds
-  at most, then the engine is killed. Only the engine itself is, not what it may have started.
-  `close()` does the same, and gives the exit code of the engine, or nothing if it had to be killed.
-- The library does not know the rules of Gungi, only the schema of the protocol. An engine that sends
-  what does not fit it has broken the protocol. Params that do not fit it are not sent: the call fails
-  with `Error::Invalid`, which says what is wrong, and the session goes on. This is an error and not
-  a panic because limits, options and positions often come from a user. The types rule out most of
-  it; what is left is, for example, `Limits` without a limit.
-- The engine is started from a `std::process::Command`, never through a shell. Its directory, its
-  environment and, on Windows, its flags can be set there: `CREATE_NO_WINDOW` keeps an engine of a
-  graphical program from opening a console.
+- **Calls.** Every method of a session sends its message and returns at once. What it gives has
+  `wait()`, `wait_timeout()` and `is_finished()`.
+- **Threads.** There is no async runtime in it. A session has four threads of its own, and any number
+  of the program's threads can use it at the same time.
+- **Time limits.** The limit of `wait_timeout()` counts from there, not from the call. When it passes,
+  the call fails with `Error::Timeout`, a search is stopped, and the session goes on. A loop over the
+  progress of a search has no limit; to give it one, run the loop in one thread and wait in another.
+- **Errors.** An error that the engine answers with fails that call alone. An engine that breaks the
+  protocol or ends takes the session with it, and every call then fails with the same error. An
+  engine has ended when its process has, also if a program that it started still holds its pipes.
+- **What the program sends.** The library does not know the rules of Gungi, only the schema of the
+  protocol. Params that do not fit it are not sent: the call fails with `Error::Invalid`, which says
+  what is wrong, and the session goes on. This is an error and not a panic because limits, options
+  and positions often come from a user. The types rule out most of it; what is left is, for example,
+  `Limits` without a limit.
+- **Letting go.** Dropping a `Search` that still runs stops it. Dropping a `Session` ends the engine,
+  and waits for that: two seconds at most, then the engine is killed. Only the engine itself is, not
+  what it may have started. `close()` does the same, and gives the exit status of the engine, or
+  nothing if it had to be killed. Without a session, that is while the engine still starts, nobody
+  waits: if `wait_timeout()` fails there and the program then ends at once, an engine that ignores the
+  end of its input is left behind.
+- **Standard error.** What the engine writes there goes to a `Write` of the program. If that returns
+  an error or panics, it is dropped and gets nothing more; the session goes on, and the rest of the
+  text is thrown away.
+- **Starting.** The engine is started from a `std::process::Command`, never through a shell. Its
+  directory, its environment and, on Windows, its flags can be set there: `CREATE_NO_WINDOW` keeps an
+  engine of a graphical program from opening a console. Batch files are refused on Windows, since only
+  a shell can run them.
 
 ## What is tested where
 
@@ -91,11 +104,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `tests/programs` | Engines that are programs of their own: how they start, crash, hang, flood and end. |
 | Examples in the documentation | The one above and those of the types run as tests. |
 
-All of it runs on x86-64 Linux, with the current Rust and with 1.85. Nobody has run it on macOS or
-Windows so far. The library has no code of its own for any system, and leaves starting, quoting
-arguments, pipes and killing to the standard library, which knows all three. On Windows a batch file
-is the exception to the rule about shells: the standard library runs it through `cmd.exe`, and
-refuses arguments that it cannot quote.
+All of it runs on Linux, macOS and Windows with GitHub Actions, with the current Rust and with 1.85.
+The library has almost no code of its own for any system, and leaves starting, quoting arguments,
+pipes and killing to the standard library.
 
 ## For contributors
 
@@ -110,9 +121,9 @@ types are fresh, and whether `spec/` is unchanged.
 `spec/ugi.types.schema.json` by `nix run .#generate`, or by `tools/generate.sh` with `jq`, `rustfmt`
 and cargo-typify 0.6.2 installed. They are made with cargo-typify and not with quicktype because
 quicktype's do not compile (its struct `Option` hides the one of the standard library) and write
-`4` as `4.0`; the schema is prepared a little first (`tools/prepare.jq`), for names, and so that no
-crate for regular expressions is needed.
+`4` as `4.0`; the schema is prepared a little first (`tools/prepare.jq`), for names and explanations
+(`tools/docs.json`), and so that no crate for regular expressions is needed.
 
 ## License
 
-MIT
+[MIT](https://github.com/open-gungi/ugi-rs/blob/main/LICENSE)

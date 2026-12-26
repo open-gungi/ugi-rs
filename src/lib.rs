@@ -6,7 +6,13 @@ mod call;
 mod check;
 mod connection;
 mod error;
-#[allow(missing_docs, unreachable_pub, clippy::all, clippy::pedantic)]
+#[allow(
+    dead_code,
+    missing_docs,
+    unreachable_pub,
+    clippy::all,
+    clippy::pedantic
+)]
 mod generated;
 mod notation;
 mod search;

@@ -12,9 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ugi_client::types::{
-    ClientInfo, Format, Limits, OptionValue, Position, Rules, SearchParams, SearchResult,
+    ClientInfo, ErrorKind, Format, Limits, OptionValue, Position, Rules, SearchParams, SearchResult,
 };
-use ugi_client::{Connecting, Error, Search, Session};
+use ugi_client::{Connecting, Error, Progress, Search, Session};
 
 /// Cargo builds the examples for the tests, but does not say where they are: in a folder somewhere
 /// above that of the tests. How far above depends on the version of cargo.
@@ -58,6 +58,11 @@ fn shallow() -> Limits {
     }
 }
 
+fn nodes(progress: Progress) -> Vec<u64> {
+    let stats = progress.filter_map(|progress| progress.stats);
+    stats.filter_map(|stats| stats.nodes).collect()
+}
+
 fn assert_result(result: &SearchResult) {
     assert_eq!(result.move_, "P*e3");
 }
@@ -65,6 +70,11 @@ fn assert_result(result: &SearchResult) {
 /// The process that an engine names in its answer to `initialize`.
 fn process(session: &Session) -> String {
     session.info().engine.version.clone().unwrap()
+}
+
+/// The process of the program that an engine has started.
+fn helper(session: &Session) -> String {
+    session.info().engine.url.clone().unwrap()
 }
 
 /// Whether the process is there, also if it has ended and nobody has asked how.
@@ -136,6 +146,12 @@ fn p1_a_whole_session() {
 #[derive(Clone, Default)]
 struct Text(Arc<Mutex<Vec<u8>>>);
 
+impl Text {
+    fn read(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
 impl Write for Text {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.lock().unwrap().write(bytes)
@@ -158,7 +174,27 @@ fn p2_much_on_standard_error() {
     });
 }
 
-/// Not wanting the text is no reason for the engine to wait.
+/// Neither an error nor a panic in there may keep the engine waiting, or the session.
+#[test]
+fn p2_a_panic_over_the_standard_error() {
+    struct Panics;
+    impl Write for Panics {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("the program has a fault, and this test expects it");
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    within(10, || {
+        let session = start(engine("writes errors"), Panics).wait().unwrap();
+        session.ping().wait().unwrap();
+        let begin = Instant::now();
+        assert_eq!(session.close().wait().unwrap().unwrap().code(), Some(0));
+        assert!(begin.elapsed() < Duration::from_secs(1));
+    });
+}
+
 #[test]
 fn p2_nobody_wants_the_standard_error() {
     struct Full;
@@ -279,6 +315,21 @@ fn p8_no_such_program() {
     });
 }
 
+/// Also under names that Windows takes for the same file.
+#[cfg(windows)]
+#[test]
+fn a_batch_file() {
+    let folder = std::env::temp_dir().join(format!("ugi-client-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("engine.bat"), "@echo a shell has run this\r\n").unwrap();
+    for name in ["engine.bat", "ENGINE.BAT", "engine.bat.", "engine.bat "] {
+        let start = start(Command::new(folder.join(name)), io::stderr());
+        let error = start.wait().unwrap_err();
+        assert!(matches!(error, Error::Start { .. }), "{name:?}: {error}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn p9_many_threads() {
     within(10, || {
@@ -352,7 +403,7 @@ fn p13_an_engine_that_has_ended_unseen() {
         let session = open("leaves an heir");
         let error = session.ping().wait().unwrap_err();
         assert_eq!(code_at_the_end(&error), Some(0));
-        wait_until_gone(&process(&session));
+        wait_until_gone(&helper(&session));
     });
 }
 
@@ -415,8 +466,117 @@ fn p17_an_engine_that_never_reads_again() {
 }
 
 #[test]
+fn p18_a_crash_while_a_child_holds_the_pipes() {
+    within(10, || {
+        let session = open("crashes beside a child");
+        let begin = Instant::now();
+        let search = search(&session, shallow());
+        let error = search.wait().unwrap_err();
+        let time = begin.elapsed();
+        assert_eq!(code_at_the_end(&error), Some(3));
+        assert!(time < Duration::from_secs(2), "after {time:?}");
+        assert_eq!(nodes(search.progress()), [1]);
+        assert!(is_there(&helper(&session)));
+        wait_until_gone(&helper(&session));
+    });
+}
+
+/// The same while no call is open. The next one shows it.
+#[test]
+fn an_end_while_a_child_holds_the_pipes() {
+    within(10, || {
+        let session = open("ends beside a child");
+        thread::sleep(Duration::from_millis(100));
+        let begin = Instant::now();
+        let error = session.ping().wait().unwrap_err();
+        let time = begin.elapsed();
+        assert_eq!(code_at_the_end(&error), Some(0));
+        assert!(time < Duration::from_secs(2), "after {time:?}");
+        let begin = Instant::now();
+        assert_eq!(session.close().wait().unwrap().unwrap().code(), Some(0));
+        assert!(begin.elapsed() < Duration::from_secs(1));
+        wait_until_gone(&helper(&session));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn p19_an_end_by_a_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    within(10, || {
+        let session = open("kills itself");
+        let error = search(&session, shallow()).wait().unwrap_err();
+        let Error::Ended { status } = error else {
+            panic!("the session should have ended, not failed with: {error}");
+        };
+        assert_eq!(status.unwrap().signal(), Some(9));
+        assert_eq!(session.close().wait().unwrap(), status);
+    });
+}
+
+#[test]
+fn p20_a_search_that_is_let_go() {
+    within(10, || {
+        let session = open("well");
+        let forever = Limits {
+            infinite: Some(true),
+            ..Limits::default()
+        };
+        let first = search(&session, forever);
+        assert!(first.progress().next().is_some());
+        let busy = search(&session, shallow()).wait().unwrap_err();
+        assert!(matches!(busy, Error::Engine(error) if error.data.kind == ErrorKind::Busy));
+        drop(first);
+        assert_result(&search(&session, shallow()).wait().unwrap());
+    });
+}
+
+/// The call fails at once. The engine has its two seconds all the same.
+#[test]
+fn a_time_limit_on_the_handshake() {
+    for (behaviour, ends_by_itself) in [
+        ("answers nothing", true),
+        ("answers nothing and stays", false),
+    ] {
+        within(10, move || {
+            let text = Text::default();
+            let connecting = start(engine(behaviour), text.clone());
+            let process = first_line(&text);
+            let begin = Instant::now();
+            let error = connecting
+                .wait_timeout(Duration::from_millis(50))
+                .unwrap_err();
+            let time = begin.elapsed();
+            assert!(matches!(error, Error::Timeout), "{error}");
+            assert!(time < Duration::from_millis(1500), "after {time:?}");
+            assert!(is_there(&process));
+            wait_until_gone(&process);
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(text.read().contains("ended by itself"), ends_by_itself);
+        });
+    }
+}
+
+#[test]
 fn a_start_that_nobody_waits_for() {
-    within(10, || drop(start(engine("stays"), io::stderr())));
+    within(10, || {
+        let text = Text::default();
+        let connecting = start(engine("answers nothing and stays"), text.clone());
+        let process = first_line(&text);
+        let begin = Instant::now();
+        drop(connecting);
+        assert!(begin.elapsed() < Duration::from_millis(1500));
+        wait_until_gone(&process);
+    });
+}
+
+fn first_line(text: &Text) -> String {
+    loop {
+        if let Some((line, _)) = text.read().split_once('\n') {
+            return line.trim().to_owned();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The example is the one in the README, and runs.
@@ -438,6 +598,20 @@ fn the_example() {
     ];
     let output = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.lines().collect::<Vec<_>>(), expected);
+}
+
+/// The README is also read where the files of the repository are not.
+#[test]
+fn the_links_of_the_readme() {
+    let readme = include_str!("../../README.md");
+    let links: Vec<_> = readme.split("](").skip(1).collect();
+    assert!(!links.is_empty());
+    for link in links {
+        assert!(
+            link.starts_with("https://github.com/open-gungi/"),
+            "{link:.60}"
+        );
+    }
 }
 
 /// Without an engine it says what it needs.

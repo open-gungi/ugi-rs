@@ -113,7 +113,7 @@ fn a_time_limit_ends_the_search() {
     let mut stage = ready();
     let (search, id) = search(&mut stage);
     stage.send(&progress(&id, 1));
-    assert_eq!(search.progress().next().unwrap().search, typed(&id));
+    assert!(search.progress().next().is_some());
     let limit = Duration::from_millis(1);
     assert!(matches!(search.wait_timeout(limit), Err(Error::Timeout)));
     let stop = json!({"method": "stop", "params": {"search": id, "discard": true}});
@@ -162,12 +162,60 @@ fn a_program_that_takes_no_progress() {
     assert_eq!(nodes.last(), Some(&5000));
 }
 
+/// 1 MiB each, so that 16 of them may wait.
+#[test]
+fn a_program_that_takes_no_large_progress() {
+    let mut stage = ready();
+    let (search, id) = search(&mut stage);
+    for nodes in 1..=40 {
+        let mut message = progress(&id, nodes);
+        message["params"]["x-pad"] = json!("");
+        let missing = (1 << 20) - message.to_string().len();
+        message["params"]["x-pad"] = json!("a".repeat(missing));
+        stage.send(&message);
+    }
+    stage.send(&response(&id, &json!({"move": "done"})));
+    search.wait().unwrap();
+    assert!(nodes(search.progress()).into_iter().eq(25..=40));
+}
+
 #[test]
 fn progress_belongs_to_a_search() {
     let mut stage = ready();
     let (ping, id) = ping(&mut stage);
     stage.send(&progress(&id, 1));
     assert!(matches!(ping.wait(), Err(Error::Broken { .. })));
+}
+
+/// Only a number is a number: `-0` in a text stays as it is, and `-0.0` is no integer.
+#[test]
+fn minus_zero() {
+    let info = |name: &str, default: &str| {
+        let mut info = spec("client/scenarios.json")["setups"]["ready"][3]["is"].take();
+        info["engine"]["name"] = json!(name);
+        let default = json!({"$number": default});
+        info["options"] = json!([{"name": "o", "type": "integer", "default": default}]);
+        info
+    };
+    for (name, default, end) in [
+        ("[-0,\"-0", "-0", "result"),
+        ("n\\", "-0", "result"),
+        ("n", "-0.0", "fails"),
+        ("n", "-0e0", "fails"),
+        ("n", "1e-0", "fails"),
+        ("n", "-01", "fails"),
+    ] {
+        let mut stage = Stage::new();
+        let mut last = json!({end: "open", "why": "broken"});
+        last["is"] = json!({"engine": {"name": name}, "options": [{"default": 0}]});
+        stage.play(&json!([
+            {"call": "open", "as": "open"},
+            {"read": {"method": "initialize", "params": "*"}, "as": "init"},
+            {"write": {"jsonrpc": "2.0", "id": "$init", "result": info(name, default)}},
+            {"engineEnds": true},
+            last,
+        ]));
+    }
 }
 
 #[test]

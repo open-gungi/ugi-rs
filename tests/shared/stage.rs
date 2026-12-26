@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use ugi_client::types::{ClientInfo, Clock, LegalMovesParams, ProgressParams};
-use ugi_client::types::{SearchParams, SetOptionsParams};
+use ugi_client::types::{ClientInfo, Clock, ProgressParams, SearchParams};
 use ugi_client::{Error, Pending, Search, Session};
 
 use crate::streams::{Gate, Gated, Reader, Writer, stream};
@@ -133,7 +132,7 @@ impl Stage {
                 self.ids.insert(name.to_owned(), id.expect("an id"));
             }
         } else if let Some(message) = step.get("write") {
-            let mut line = self.with_ids(message).to_string();
+            let mut line = with_numbers(&self.with_ids(message).to_string());
             line.push_str(text("end").unwrap_or("\n"));
             let pieces = step.get("pieces").and_then(Value::as_u64);
             let size = pieces.map_or(line.len(), |size| usize::try_from(size).unwrap());
@@ -234,12 +233,11 @@ impl Stage {
         match method {
             "ping" => self.watch(name, wait_for(session.ping(), limit)),
             "setOptions" => {
-                let params: SetOptionsParams = typed(args);
-                self.watch(name, wait_for(session.set_options(params.options), limit));
+                let options = typed(&args["options"]);
+                self.watch(name, wait_for(session.set_options(options), limit));
             }
             "legalMoves" => {
-                let params: LegalMovesParams = typed(args);
-                let call = session.legal_moves(&params.rules, &params.position);
+                let call = session.legal_moves(&typed(&args["rules"]), &typed(&args["position"]));
                 self.watch(name, wait_for(call, limit));
             }
             "stop" => {
@@ -406,9 +404,22 @@ impl Stage {
                 },
                 None => value.clone(),
             },
+            Value::Object(fields) if fields.contains_key("$number") => {
+                json!(format!("$number {}", fields["$number"].as_str().unwrap()))
+            }
             _ => map(value, |value| self.with_ids(value)),
         }
     }
+}
+
+/// Writes `"$number -0"` as the number that it stands for.
+fn with_numbers(text: &str) -> String {
+    let mut parts = text.split("\"$number ");
+    let mut line = parts.next().unwrap().to_owned();
+    for part in parts {
+        line += &part.replacen('"', "", 1);
+    }
+    line
 }
 
 fn as_other_type(id: &Value) -> Value {

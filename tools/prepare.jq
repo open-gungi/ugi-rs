@@ -1,5 +1,5 @@
 # Makes of spec/ugi.types.schema.json what cargo-typify turns into a good public interface.
-# None of it changes what the types write or read.
+# None of it changes what the types write or read. Needs --slurpfile docs tools/docs.json.
 
 def value_types: ["boolean", "integer", "number", "string"];
 
@@ -15,12 +15,25 @@ def named($path; $name):
 # The root only lists the methods; no message looks like it.
 {"$schema", "$defs"}
 
+# Answers without fields, and what the session looks at by itself.
+| del(.["$defs"]["PingParams", "PingResult", "SetOptionsResult", "PonderHitResult"])
+| del(.["$defs"].ProgressParams.properties.search)
+| del(.["$defs"].ProgressParams.required)
+
 | named(["$defs", "Rules", "properties", "ruleset"]; "Ruleset")
 | named(["$defs", "ErrorData", "properties", "kind"]; "ErrorKind")
 | named(["$defs", "Option", "properties", "min"]; "OptionBound")
 | named(["$defs", "Option", "properties", "max"]; "OptionBound")
+| named(["$defs", "Status", "properties", "reason"]; "StatusReason")
 # Both the default of an option and what it is set to.
 | .["$defs"].OptionValue = {title: "OptionValue", type: value_types}
+
+# The schema leaves the explanations to the text of the protocol.
+| reduce ($docs[0] | to_entries[]) as {$key, $value} (.;
+    ($key / ".") as [$type, $field]
+    | ["$defs", $type] + (if $field then ["properties", $field] else [] end) as $path
+    | if getpath($path) then setpath($path + ["description"]; $value)
+      else error("nothing is named \($key)") end)
 
 | walk(
     if type != "object" then .
