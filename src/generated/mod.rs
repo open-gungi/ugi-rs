@@ -1072,7 +1072,7 @@ pub struct SearchParams {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub progress: ::std::option::Option<bool>,
     pub rules: Rules,
-    #[doc = "The same seed gives the same answer, if the engine works with one thread."]
+    #[doc = "With one thread, a limit of `nodes` or `depth`, and a new game or none, the same seed gives the same answer."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub seed: ::std::option::Option<i64>,
 }
