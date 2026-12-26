@@ -93,9 +93,9 @@ impl<T: Clone> Call<T> {
             return;
         }
         state.progress_bytes += bytes;
-        while state.progress.len() >= MOST_PROGRESS || state.progress_bytes > MOST_PROGRESS_BYTES {
-            state.take_progress();
-        }
+        while (state.progress.len() >= MOST_PROGRESS || state.progress_bytes > MOST_PROGRESS_BYTES)
+            && state.take_progress().is_some()
+        {}
         state.progress.push_back((progress, bytes));
         self.changed.notify_all();
     }

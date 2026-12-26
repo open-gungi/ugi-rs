@@ -71,7 +71,12 @@ fn main() {
                 }
                 answer(id, &json!({"stopped": search.is_some()}));
             }
-            "quit" if !["stays", "ignores quit"].contains(&behaviour) => return,
+            "quit" if !["stays", "ignores quit"].contains(&behaviour) => {
+                if behaviour == "says goodbye" {
+                    eprintln!("goodbye");
+                }
+                return;
+            }
             _ => {}
         }
     }

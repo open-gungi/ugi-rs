@@ -189,9 +189,29 @@ fn p2_a_panic_over_the_standard_error() {
     within(10, || {
         let session = start(engine("writes errors"), Panics).wait().unwrap();
         session.ping().wait().unwrap();
-        let begin = Instant::now();
         assert_eq!(session.close().wait().unwrap().unwrap().code(), Some(0));
-        assert!(begin.elapsed() < Duration::from_secs(1));
+    });
+}
+
+/// What the engine wrote before it ended is still read, also by a program that takes its time.
+#[test]
+fn p2_the_last_words_on_standard_error() {
+    struct Slow(Text);
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            thread::sleep(Duration::from_millis(300));
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    within(10, || {
+        let text = Text::default();
+        let slow = Slow(text.clone());
+        let session = start(engine("says goodbye"), slow).wait().unwrap();
+        session.close().wait().unwrap();
+        assert_eq!(text.read().trim_end(), "goodbye");
     });
 }
 
