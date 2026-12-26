@@ -1,0 +1,390 @@
+//! Section 3.3 of `client.md`: an engine that is a program.
+
+use std::collections::HashMap;
+use std::env::{consts, current_exe};
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ugi_client::types::{
+    ClientInfo, Format, Limits, OptionValue, Position, Rules, SearchParams, SearchResult,
+};
+use ugi_client::{Connecting, Error, Search, Session};
+
+/// Cargo builds the examples for the tests, but does not say where they are.
+fn example(name: &str) -> PathBuf {
+    let tests = current_exe().unwrap();
+    let target = tests.parent().and_then(|deps| deps.parent()).unwrap();
+    let program = target
+        .join("examples")
+        .join(format!("{name}{}", consts::EXE_SUFFIX));
+    assert!(
+        program.exists(),
+        "`cargo build --examples` makes {}",
+        program.display()
+    );
+    program
+}
+
+fn engine(behaviour: &str) -> Command {
+    let mut command = Command::new(example("test-engine"));
+    command.arg(behaviour);
+    command
+}
+
+fn start(command: Command, stderr: impl Write + Send + 'static) -> Connecting {
+    Session::start(command, ClientInfo::new("Test"), stderr)
+}
+
+fn open(behaviour: &str) -> Session {
+    start(engine(behaviour), io::stderr()).wait().unwrap()
+}
+
+fn search(session: &Session, limits: Limits) -> Search {
+    let rules = Rules::new(Format::Advanced, "ligungi-0.26");
+    session.search(&SearchParams::new(
+        rules,
+        Position::new(["M*e1", "M*e9"]),
+        limits,
+    ))
+}
+
+fn assert_result(result: &SearchResult) {
+    assert_eq!(result.move_, "P*e3");
+}
+
+/// The process that an engine names in its answer to `initialize`.
+fn process(session: &Session) -> String {
+    session.info().engine.version.clone().unwrap()
+}
+
+/// Whether the process is there, also if it has ended and nobody has asked how.
+fn is_there(process: &str) -> bool {
+    if cfg!(windows) {
+        let filter = format!("PID eq {process}");
+        let list = Command::new("tasklist")
+            .args(["/NH", "/FI", &filter])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&list.stdout).contains(process)
+    } else {
+        let ask = format!("kill -0 {process} 2>&1");
+        Command::new("sh")
+            .args(["-c", &ask])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+fn wait_until_gone(process: &str) {
+    while is_there(process) {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn within(limit: u64, work: impl FnOnce() + Send + 'static) {
+    let (sender, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        work();
+        let _ = sender.send(());
+    });
+    let end = done.recv_timeout(Duration::from_secs(limit));
+    assert_ne!(
+        end,
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "not done within {limit} seconds"
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn p1_a_whole_session() {
+    within(10, || {
+        let session = open("well");
+        assert_eq!(session.info().engine.name, "Test engine");
+        session.ping().wait().unwrap();
+        let forever = Limits {
+            infinite: Some(true),
+            ..Limits::default()
+        };
+        let search = search(&session, forever);
+        let mut progress = search.progress();
+        assert_eq!(progress.next().unwrap().stats.unwrap().nodes, Some(1));
+        assert_eq!(progress.next().unwrap().stats.unwrap().nodes, Some(2));
+        assert!(!search.is_finished());
+        assert!(search.stop().wait().unwrap().stopped);
+        assert_result(&search.wait().unwrap());
+        assert!(progress.next().is_none());
+
+        let status = session.close().wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+        assert!(!is_there(&process(&session)));
+    });
+}
+
+#[derive(Clone, Default)]
+struct Text(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Text {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn p2_much_on_standard_error() {
+    within(10, || {
+        let text = Text::default();
+        let session = start(engine("writes errors"), text.clone()).wait().unwrap();
+        session.close().wait().unwrap();
+        let text = text.0.lock().unwrap();
+        assert_eq!(text.len(), 10 << 20);
+        assert!(text.iter().all(|&byte| byte == b'e'));
+    });
+}
+
+/// Not wanting the text is no reason for the engine to wait.
+#[test]
+fn p2_nobody_wants_the_standard_error() {
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    within(10, || {
+        let session = start(engine("writes errors"), Full).wait().unwrap();
+        session.ping().wait().unwrap();
+    });
+}
+
+#[test]
+fn p3_a_flood_of_progress() {
+    within(10, || {
+        let session = open("floods");
+        let search = search(&session, Limits::default());
+        assert_result(&search.wait().unwrap());
+        assert_eq!(
+            search.progress().last().unwrap().stats.unwrap().nodes,
+            Some(20_000)
+        );
+    });
+}
+
+#[test]
+fn p4_both_write_at_once() {
+    within(10, || {
+        let session = open("is busy writing");
+        let long = OptionValue::String("a".repeat(900 << 10));
+        session
+            .set_options(HashMap::from([("book".to_owned(), long)]))
+            .wait()
+            .unwrap();
+    });
+}
+
+#[test]
+fn p5_a_crash() {
+    within(10, || {
+        let session = open("crashes");
+        let error = search(&session, Limits::default()).wait().unwrap_err();
+        assert_eq!(code_at_the_end(&error), Some(3), "{error}");
+        let next = session.ping();
+        assert!(next.is_finished());
+        assert_eq!(code_at_the_end(&next.wait().unwrap_err()), Some(3));
+    });
+}
+
+fn code_at_the_end(error: &Error) -> Option<i32> {
+    match error {
+        Error::Ended { status } => status.unwrap().code(),
+        _ => panic!("the session should have ended, not failed with: {error}"),
+    }
+}
+
+#[test]
+fn p6_an_engine_that_stays() {
+    within(10, || {
+        let session = open("stays");
+        within_five_seconds(&session);
+    });
+}
+
+#[test]
+fn p6_an_engine_that_talks_nonsense_and_stays() {
+    within(10, || {
+        let session = open("talks nonsense");
+        while !matches!(session.ping().wait(), Err(Error::Broken { .. })) {}
+        within_five_seconds(&session);
+    });
+}
+
+fn within_five_seconds(session: &Session) {
+    let begin = Instant::now();
+    session.close().wait().unwrap();
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert!(!is_there(&process(session)));
+}
+
+#[test]
+fn p7_arguments() {
+    within(10, || {
+        let args = ["a b", "\"", "*", "$HOME", ""];
+        let mut command = engine("well");
+        command.args(args);
+        let session = start(command, io::stderr()).wait().unwrap();
+        let arrived = session.info().engine.author.clone().unwrap();
+        assert_eq!(arrived, serde_json::json!(args).to_string());
+    });
+}
+
+#[test]
+fn p8_no_such_program() {
+    within(10, || {
+        let start = start(Command::new("no-such-engine"), io::stderr());
+        assert!(start.is_finished());
+        let error = start.wait().unwrap_err();
+        assert!(matches!(error, Error::Start { .. }));
+        assert!(error.to_string().contains("no-such-engine"), "{error}");
+    });
+}
+
+#[test]
+fn p9_many_threads() {
+    within(10, || {
+        let session = open("well");
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let pings: Vec<_> = (0..100).map(|_| session.ping()).collect();
+                    for ping in pings {
+                        ping.wait().unwrap();
+                    }
+                });
+            }
+        });
+    });
+}
+
+#[test]
+fn p10_a_result_and_the_end() {
+    within(10, || {
+        let session = open("answers and ends");
+        let search = search(&session, Limits::default());
+        assert_result(&search.wait().unwrap());
+        let error = session.ping().wait().unwrap_err();
+        assert_eq!(code_at_the_end(&error), Some(0));
+    });
+}
+
+#[test]
+fn p11_an_engine_that_reads_nothing() {
+    within(10, || {
+        let session = open("is deaf");
+        let long = OptionValue::String("a".repeat(10 << 10));
+        let options = HashMap::from([("book".to_owned(), long)]);
+        let calls: Vec<_> = (0..200)
+            .map(|_| session.set_options(options.clone()))
+            .collect();
+        within_five_seconds(&session);
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call.wait(), Err(Error::Closed)))
+        );
+    });
+}
+
+#[test]
+fn p12_two_at_once() {
+    within(10, || {
+        let (first, second) = (open("well"), open("well"));
+        let status = first.close().wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+        second.ping().wait().unwrap();
+    });
+}
+
+#[test]
+fn p13_an_engine_that_has_ended() {
+    within(10, || {
+        let session = open("ends early");
+        wait_until_gone(&process(&session));
+        let error = session.ping().wait().unwrap_err();
+        assert_eq!(code_at_the_end(&error), Some(0));
+    });
+}
+
+/// Another process has the engine's standard output, so that only writing shows that it is gone.
+#[test]
+fn p13_an_engine_that_has_ended_unseen() {
+    within(10, || {
+        let session = open("leaves an heir");
+        let error = session.ping().wait().unwrap_err();
+        assert_eq!(code_at_the_end(&error), Some(0));
+        wait_until_gone(&process(&session));
+    });
+}
+
+#[test]
+fn p14_a_session_that_goes_away() {
+    within(10, || {
+        let session = open("well");
+        let process = process(&session);
+        assert!(is_there(&process));
+        drop(session);
+        assert!(!is_there(&process));
+    });
+}
+
+#[test]
+fn a_start_that_nobody_waits_for() {
+    within(10, || drop(start(engine("stays"), io::stderr())));
+}
+
+/// The example is the one in the README, and runs.
+#[test]
+fn the_example() {
+    let source = include_str!("../../examples/ask.rs");
+    let readme = include_str!("../../README.md");
+    assert!(readme.contains(&format!("```rust\n{source}```\n")));
+
+    let output = Command::new(example("ask"))
+        .arg(example("test-engine"))
+        .output()
+        .unwrap();
+    let expected = [
+        "Test engine is ready",
+        "it expects P*e3",
+        "it expects P*e3",
+        "it plays P*e3",
+    ];
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.lines().collect::<Vec<_>>(), expected);
+}
+
+/// Without an engine it says what it needs.
+#[test]
+fn the_example_without_an_engine() {
+    let no_args: [OsString; 0] = [];
+    let output = Command::new(example("ask")).args(no_args).output().unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("usage")
+    );
+}
