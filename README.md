@@ -73,8 +73,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   or ends takes the session with it, and every call then fails with the same error.
 - Dropping a `Search` stops it. Dropping a `Session` ends the engine, and waits for that: two seconds
   at most, then the engine is killed. Only the engine itself is, not what it may have started.
-- The library does not know the rules of Gungi. It checks what the engine sends against the schema
-  of the protocol; what the program sends, the engine checks.
+- The library does not know the rules of Gungi, only the schema of the protocol. An engine that sends
+  what does not fit it has broken the protocol. Params that do not fit it are not sent: the call fails
+  with `Error::Invalid`, which says what is wrong, and the session goes on. This is an error and not
+  a panic because limits, options and positions often come from a user. The types rule out most of
+  it; what is left is, for example, `Limits` without a limit.
 - The engine is started from a `std::process::Command`, never through a shell. Its directory, its
   environment and, on Windows, its flags can be set there: `CREATE_NO_WINDOW` keeps an engine of a
   graphical program from opening a console.

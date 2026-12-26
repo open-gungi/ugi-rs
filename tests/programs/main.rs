@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::env::{consts, current_exe};
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
@@ -51,6 +52,13 @@ fn search(session: &Session, limits: Limits) -> Search {
         Position::new(["M*e1", "M*e9"]),
         limits,
     ))
+}
+
+fn shallow() -> Limits {
+    Limits {
+        depth: NonZeroU64::new(1),
+        ..Limits::default()
+    }
 }
 
 fn assert_result(result: &SearchResult) {
@@ -175,7 +183,7 @@ fn p2_nobody_wants_the_standard_error() {
 fn p3_a_flood_of_progress() {
     within(10, || {
         let session = open("floods");
-        let search = search(&session, Limits::default());
+        let search = search(&session, shallow());
         assert_result(&search.wait().unwrap());
         assert_eq!(
             search.progress().last().unwrap().stats.unwrap().nodes,
@@ -200,7 +208,7 @@ fn p4_both_write_at_once() {
 fn p5_a_crash() {
     within(10, || {
         let session = open("crashes");
-        let error = search(&session, Limits::default()).wait().unwrap_err();
+        let error = search(&session, shallow()).wait().unwrap_err();
         assert_eq!(code_at_the_end(&error), Some(3), "{error}");
         let next = session.ping();
         assert!(next.is_finished());
@@ -294,7 +302,7 @@ fn p9_many_threads() {
 fn p10_a_result_and_the_end() {
     within(10, || {
         let session = open("answers and ends");
-        let search = search(&session, Limits::default());
+        let search = search(&session, shallow());
         assert_result(&search.wait().unwrap());
         let error = session.ping().wait().unwrap_err();
         assert_eq!(code_at_the_end(&error), Some(0));
@@ -351,7 +359,16 @@ fn p13_an_engine_that_has_ended_unseen() {
 }
 
 #[test]
-fn p14_a_session_that_goes_away() {
+fn p14_an_engine_that_ignores_quit() {
+    within(10, || {
+        let session = open("ignores quit");
+        let status = session.close().wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+    });
+}
+
+#[test]
+fn p15_a_session_that_goes_away() {
     within(10, || {
         let session = open("well");
         let process = process(&session);

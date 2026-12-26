@@ -164,6 +164,24 @@ fn more_results() {
         result(kind, &option(option_type, right), true);
         result(kind, &option(option_type, wrong), false);
     }
+    // 2^53, one more than every language can hold.
+    let bound = |kind: &str, name: &str, value: Value| {
+        info(
+            "options",
+            json!([{"name": "o", "type": kind, "default": 0, name: value}]),
+        )
+    };
+    for name in ["default", "min", "max"] {
+        result(
+            kind,
+            &bound("integer", name, json!((1_u64 << 53) - 1)),
+            true,
+        );
+        result(kind, &bound("integer", name, json!(1_u64 << 53)), false);
+        result(kind, &bound("integer", name, json!(-(1_i64 << 53))), false);
+        result(kind, &bound("integer", name, json!(3.0)), false);
+        result(kind, &bound("number", name, json!(1_u64 << 53)), true);
+    }
     let choice = json!({"name": "o", "type": "choice", "default": "a", "choices": ["a"]});
     result(kind, &info("options", json!([choice])), true);
     result(kind, &option("choice", json!("a")), false);

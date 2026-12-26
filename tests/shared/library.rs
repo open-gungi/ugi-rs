@@ -1,11 +1,12 @@
 //! What the shared tests leave to each language.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use ugi_client::types::{ClientInfo, Format, Limits, Position, Rules, SearchParams};
+use ugi_client::types::{ClientInfo, Format, Limits, OptionValue, Position, Rules, SearchParams};
 use ugi_client::{Connecting, Error, Pending, Progress, Search, Session};
 
 use crate::stage::{Stage, spec, typed};
@@ -181,6 +182,114 @@ fn an_error_says_what_was_read() {
         panic!("{error:?}");
     };
     assert_eq!(start, line.to_string());
+}
+
+/// Each is one thing wrong with params that are right otherwise.
+#[test]
+fn params_that_do_not_fit() {
+    let mut stage = ready();
+    let session = stage.session();
+    let assert_refused = |outcome: Option<Error>, reason: &str| {
+        let Some(Error::Invalid { reason: said }) = &outcome else {
+            panic!("{reason} was not refused, but {outcome:?}");
+        };
+        assert!(said.contains(reason), "{said:?} should say {reason:?}");
+    };
+
+    let big = json!(1_u64 << 53);
+    let clock = |clock: Value| json!({"white": clock, "black": {"remainingMs": 0}});
+    let start = |board: &str, hand: Value| {
+        let hands = json!({"white": hand, "black": {}});
+        json!({"moves": [], "start": {"board": board, "hands": hands, "turn": "white"}})
+    };
+    let empty = "9/9/9/9/9/9/9/9/9";
+    for (field, value, reason) in [
+        ("limits", json!({}), "limits has no limit"),
+        ("limits", json!({"infinite": false}), "limits.infinite"),
+        (
+            "limits",
+            json!({"infinite": true, "depth": 1}),
+            "limits.infinite",
+        ),
+        ("limits", json!({"timeMs": big}), "limits.timeMs"),
+        ("limits", json!({"nodes": big}), "limits.nodes"),
+        ("limits", json!({"depth": big}), "limits.depth"),
+        (
+            "limits",
+            json!({"clock": clock(json!({"remainingMs": big}))}),
+            "limits.clock.white.remainingMs",
+        ),
+        ("lines", big.clone(), "lines"),
+        ("only", json!([]), "only"),
+        ("seed", json!(-(1_i64 << 53)), "seed"),
+        (
+            "rules",
+            json!({"format": "intro", "ruleset": ""}),
+            "rules.ruleset",
+        ),
+        (
+            "rules",
+            json!({"format": "intro", "ruleset": {"plyLimit": big}}),
+            "rules.ruleset.plyLimit",
+        ),
+        ("position", start("9/9", json!({})), "position.start.board"),
+        (
+            "position",
+            start(empty, json!({"p": 1})),
+            "start.hands.white",
+        ),
+        (
+            "position",
+            start(empty, json!({"P": big})),
+            "start.hands.white.P",
+        ),
+    ] {
+        let mut params = json!({
+            "rules": {"format": "advanced", "ruleset": "ligungi-0.26"},
+            "position": {"moves": []},
+            "limits": {"depth": 1},
+        });
+        params[field] = value;
+        let search = session.search(&typed(&params));
+        assert!(search.is_finished());
+        assert_refused(search.wait().err(), reason);
+    }
+
+    for value in [
+        OptionValue::Integer(1 << 53),
+        OptionValue::Number(f64::NAN),
+        OptionValue::Number(f64::INFINITY),
+    ] {
+        let options = HashMap::from([("size".to_owned(), value)]);
+        let outcome = session.set_options(options).wait();
+        assert_refused(outcome.err(), "params.options.size");
+    }
+    let rules = Rules::new(Format::Intro, "");
+    let legal_moves = session.legal_moves(&rules, &Position::new(["done"]));
+    assert_refused(legal_moves.wait().err(), "params.rules.ruleset");
+
+    stage.play(&json!([{"silent": true}]));
+    let (search, _) = search(&mut stage);
+    let clock = typed(&clock(json!({"remainingMs": 0, "byoyomiMs": big})));
+    let outcome = search.ponder_hit(Some(clock)).wait();
+    assert_refused(outcome.err(), "params.clock.white.byoyomiMs");
+    stage.play(&json!([{"silent": true}]));
+    assert_alive(&mut stage);
+}
+
+/// The library knows no rules, and leaves to the engine what the schema does not say.
+#[test]
+fn params_that_only_the_engine_can_judge() {
+    let mut stage = ready();
+    // Ranks of eight squares and of ten.
+    let board = "8/PPPPPPPPPP/9/9/9/9/9/9/9";
+    let start = json!({"board": board, "hands": {"white": {}, "black": {}}, "turn": "white"});
+    let position = json!({"start": start, "moves": ["nonsense", ""]});
+    let rules = json!({"format": "advanced", "ruleset": "nobody-1.0"});
+    let session = stage.session();
+    let _ = session.legal_moves(&typed(&rules), &typed(&position));
+    let params = json!({"rules": rules, "position": position});
+    stage.read(&json!({"method": "legalMoves", "params": params}));
 }
 
 /// The input of an engine that takes so many lines and then closes it.

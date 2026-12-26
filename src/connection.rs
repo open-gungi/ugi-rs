@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::call::{AnyCall, Call};
-use crate::check::{FromEngine, Misfit};
+use crate::check::{FromEngine, Misfit, check_params};
 use crate::error::Error;
 use crate::types::{EngineError, ProgressParams};
 
@@ -32,12 +32,12 @@ const LOOK: Duration = Duration::from_millis(5);
 const QUIT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"quit\"}\n";
 
 #[derive(Serialize)]
-struct Request<'a, P> {
+struct Request {
     jsonrpc: &'static str,
     id: i64,
     method: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    params: Option<&'a P>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    params: Value,
 }
 
 pub(crate) struct Connection {
@@ -53,6 +53,8 @@ struct State {
     open: HashMap<i64, (&'static str, Arc<dyn AnyCall>)>,
     /// To the thread that writes. `None` once the engine is to end, or has.
     to_engine: Option<Sender<Vec<u8>>>,
+    /// Whether the engine has answered `initialize`, which is always the first answer.
+    greeted: bool,
     /// Why every call fails from now on.
     over: Option<Error>,
     /// How many of the engine's outputs may still say something.
@@ -102,6 +104,7 @@ impl Connection {
             state: Mutex::new(State {
                 open: HashMap::new(),
                 to_engine: Some(to_engine),
+                greeted: false,
                 over: None,
                 outputs,
             }),
@@ -126,33 +129,29 @@ impl Connection {
     pub(crate) fn request<T: FromEngine + Clone + Send + 'static>(
         &self,
         method: &'static str,
-        params: Option<&impl Serialize>,
+        params: &impl Serialize,
     ) -> (i64, Arc<Call<T>>) {
         let call = Call::new();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut line = serde_json::to_vec(&Request {
-            jsonrpc: "2.0",
-            id,
-            method,
-            params,
-        })
-        .expect("the types of the protocol can be written");
-        if line.len() > MOST_BYTES {
-            call.finish(Err(Error::TooLong { bytes: line.len() }));
-            return (id, call);
-        }
-        line.push(b'\n');
+        let line = write_request(id, method, params);
 
         let mut state = self.lock();
         if let Some(error) = &state.over {
             call.finish(Err(error.clone()));
             return (id, call);
         }
-        let any_call: Arc<dyn AnyCall> = call.clone();
-        state.open.insert(id, (method, any_call));
-        if let Some(to_engine) = &state.to_engine {
-            // The thread that writes is gone only if the engine is; then the call ends with it.
-            let _ = to_engine.send(line);
+        match line {
+            Err(error) => {
+                call.finish(Err(error));
+            }
+            Ok(line) => {
+                let any_call: Arc<dyn AnyCall> = call.clone();
+                state.open.insert(id, (method, any_call));
+                if let Some(to_engine) = &state.to_engine {
+                    // The thread that writes is gone only if the engine is; the call ends with it.
+                    let _ = to_engine.send(line);
+                }
+            }
         }
         (id, call)
     }
@@ -178,11 +177,13 @@ impl Connection {
         }
     }
 
-    /// Asks the engine to end: `quit`, then the end of its input. The thread that sees to its end
-    /// does the rest.
+    /// Asks the engine to end: `quit` behind what is still to be written, if it has answered at
+    /// all, then the end of its input. The thread that sees to its end does the rest.
     fn hang_up(&self, state: &mut State) {
         if let Some(to_engine) = state.to_engine.take() {
-            let _ = to_engine.send(QUIT.to_vec());
+            if state.greeted {
+                let _ = to_engine.send(QUIT.to_vec());
+            }
             self.changed.notify_all();
         }
     }
@@ -249,6 +250,7 @@ impl Connection {
 
     fn receive_response(&self, id: &Value, mut message: Map<String, Value>) -> Result<(), Misfit> {
         let (id, _, call) = self.find(id)?;
+        self.lock().greeted = true;
         match (message.remove("result"), message.remove("error")) {
             (Some(result), None) => call
                 .answer(result)
@@ -319,6 +321,24 @@ impl Connection {
         self.end(&Error::Ended { status });
         self.gone.finish(Ok(status));
     }
+}
+
+/// The line for a request, if it may be sent.
+fn write_request(id: i64, method: &'static str, params: &impl Serialize) -> Result<Vec<u8>, Error> {
+    let params = serde_json::to_value(params).expect("the types of the protocol can be written");
+    check_params(method, &params).map_err(|reason| Error::Invalid { reason })?;
+    let request = Request {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params,
+    };
+    let mut line = serde_json::to_vec(&request).expect("a request can be written");
+    if line.len() > MOST_BYTES {
+        return Err(Error::TooLong { bytes: line.len() });
+    }
+    line.push(b'\n');
+    Ok(line)
 }
 
 /// Reads up to the end of the next line, or as far as a message may go. `false` at the end of the

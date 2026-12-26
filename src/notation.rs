@@ -416,41 +416,47 @@ impl FromStr for Board {
 
 fn parse_board(text: &str) -> Option<Board> {
     let mut board = Board::default();
-    let ranks: Vec<&str> = text.split('/').collect();
-    if ranks.len() != 9 {
-        return None;
-    }
-    for (rank, text) in (1..=9).rev().zip(ranks) {
-        let mut files = 'a'..='i';
-        let mut letters = text.chars();
-        let mut after_number = false;
-        while let Some(letter) = letters.next() {
-            if let '1'..='9' = letter {
-                if after_number {
-                    return None;
-                }
-                after_number = true;
-                files.nth(letter.to_digit(10)? as usize - 1)?;
-                continue;
-            }
-            after_number = false;
-            let tower = if letter == '(' {
-                let (tower, rest) = letters.as_str().split_once(')')?;
-                letters = rest.chars();
-                if tower.len() < 2 {
-                    return None;
-                }
-                tower.to_owned()
-            } else {
-                letter.to_string()
-            };
-            let pieces: Option<Vec<Piece>> = tower.chars().map(Piece::from_letter).collect();
-            let square = Square::new(files.next()?, rank)?;
-            board.set_tower(square, &pieces?).ok()?;
-        }
-        if files.next().is_some() {
+    for (rank, towers) in (1..=9).rev().zip(split_board(text)?) {
+        if towers.len() != 9 {
             return None;
+        }
+        for (file, tower) in ('a'..='i').zip(towers) {
+            board.set_tower(Square { file, rank }, &tower).ok()?;
         }
     }
     Some(board)
+}
+
+/// The nine ranks of a board with their towers, empty squares too. The schema asks for this much;
+/// how many squares a rank has is not counted yet.
+pub(crate) fn split_board(text: &str) -> Option<Vec<Vec<Vec<Piece>>>> {
+    let ranks: Option<Vec<_>> = text.split('/').map(split_rank).collect();
+    ranks.filter(|ranks| ranks.len() == 9)
+}
+
+fn split_rank(text: &str) -> Option<Vec<Vec<Piece>>> {
+    let mut towers = Vec::new();
+    let mut letters = text.chars();
+    let mut after_number = false;
+    while let Some(letter) = letters.next() {
+        if let '1'..='9' = letter {
+            if after_number {
+                return None;
+            }
+            after_number = true;
+            towers.resize(towers.len() + letter.to_digit(10)? as usize, Vec::new());
+            continue;
+        }
+        after_number = false;
+        let tower: Option<Vec<Piece>> = if letter == '(' {
+            let (tower, rest) = letters.as_str().split_once(')')?;
+            letters = rest.chars();
+            let tower: Option<Vec<Piece>> = tower.chars().map(Piece::from_letter).collect();
+            tower.filter(|tower| matches!(tower.len(), 2..=3))
+        } else {
+            Piece::from_letter(letter).map(|piece| vec![piece])
+        };
+        towers.push(tower?);
+    }
+    (!towers.is_empty()).then_some(towers)
 }

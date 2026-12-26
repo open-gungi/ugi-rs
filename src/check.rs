@@ -1,15 +1,18 @@
-//! What an engine sends, against `spec/ugi.schema.json`.
+//! What an engine and what the program sends, against `spec/ugi.schema.json`.
 //!
-//! `serde` alone lets too much pass: an array for an object, `null` for a field that is absent,
-//! any number, any text for a move, a field that is missing beside another. So a value is held
-//! against its shape before `serde` makes a type of it.
+//! What an engine sends: `serde` alone lets too much pass, such as an array for an object, `null`
+//! for a field that is absent, any number, any text for a move, a field that is missing beside
+//! another. So a value is held against its shape before `serde` makes a type of it.
+//!
+//! What the program sends: only what its types do not see to.
 
 use std::collections::HashSet;
+use std::fmt::Display;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::notation::Move;
+use crate::notation::{Move, PieceKind, split_board};
 use crate::session::VERSIONS;
 use crate::types::{
     EngineError, InitializeResult, LegalMovesResult, ProgressParams, SearchResult, StopResult,
@@ -29,6 +32,7 @@ enum Shape {
     /// Text that is not empty.
     Name,
     Move,
+    Board,
     /// One of these words.
     Word(&'static [&'static str]),
     /// White, black or `null`.
@@ -180,7 +184,14 @@ const OPTION: Shape = Shape::Object(
 /// Section 8 of the protocol: what each type asks of an option.
 const TYPES: &[(&str, &[Field])] = &[
     ("boolean", &[must("default", Shape::Bool)]),
-    ("integer", &[must("default", ANY_INTEGER)]),
+    (
+        "integer",
+        &[
+            must("default", ANY_INTEGER),
+            may("min", ANY_INTEGER),
+            may("max", ANY_INTEGER),
+        ],
+    ),
     ("number", &[must("default", Shape::Number)]),
     ("string", &[must("default", Shape::Text)]),
     (
@@ -265,6 +276,104 @@ const ERRORS: &[(&str, i64, &[Field])] = &[
     ("invalidOption", 10, &[must("option", Shape::Text)]),
 ];
 
+/// The params of each method, as far as their types leave something open.
+const PARAMS: &[(&str, Shape)] = &[
+    (
+        "setOptions",
+        object(&[must(
+            "options",
+            Shape::Object(&[], |options| {
+                options.iter().try_for_each(|(name, value)| {
+                    let whole = value.is_i64() || value.is_u64();
+                    let shape = if whole { ANY_INTEGER } else { Shape::Scalar };
+                    check(&shape, value).map_err(|misfit| format!(".{name}{misfit}"))
+                })
+            }),
+        )]),
+    ),
+    (
+        "legalMoves",
+        object(&[must("rules", RULES_TO_USE), must("position", POSITION)]),
+    ),
+    (
+        "search",
+        object(&[
+            must("rules", RULES_TO_USE),
+            must("position", POSITION),
+            must("limits", LIMITS),
+            may("lines", Shape::Integer(1)),
+            may("only", Shape::List(&Shape::Text, 1)),
+            may("seed", ANY_INTEGER),
+        ]),
+    ),
+    ("ponderHit", object(&[may("clock", CLOCK)])),
+];
+
+const RULES_TO_USE: Shape = Shape::Object(&[], |rules| {
+    let ruleset = &rules["ruleset"];
+    let shape = if ruleset.is_string() {
+        Shape::Name
+    } else {
+        RULESET
+    };
+    check(&shape, ruleset).map_err(|misfit| format!(".ruleset{misfit}"))
+});
+
+const RULESET: Shape = object(&[may("plyLimit", Shape::Integer(1))]);
+
+const POSITION: Shape = object(&[may(
+    "start",
+    object(&[
+        must("board", Shape::Board),
+        must("hands", object(&[must("white", HAND), must("black", HAND)])),
+        may("ply", Shape::Integer(0)),
+    ]),
+)]);
+
+const HAND: Shape = Shape::Object(&[], |hand| {
+    hand.iter().try_for_each(|(piece, count)| {
+        let known = PieceKind::ALL
+            .iter()
+            .any(|kind| *piece == kind.letter().to_string());
+        if !known {
+            return Err(format!(" has {piece:?}, which is no piece"));
+        }
+        check(&Shape::Integer(1), count).map_err(|misfit| format!(".{piece}{misfit}"))
+    })
+});
+
+const LIMITS: Shape = Shape::Object(
+    &[
+        may("timeMs", Shape::Integer(1)),
+        may("nodes", Shape::Integer(1)),
+        may("depth", Shape::Integer(1)),
+        may("clock", CLOCK),
+    ],
+    |limits| match limits.get("infinite") {
+        None if limits.is_empty() => misfit(" has no limit"),
+        None => Ok(()),
+        Some(Value::Bool(true)) if limits.len() == 1 => Ok(()),
+        Some(Value::Bool(true)) => misfit(".infinite is not the only limit"),
+        Some(_) => misfit(".infinite is not true"),
+    },
+);
+
+const CLOCK: Shape = object(&[must("white", PLAYER_CLOCK), must("black", PLAYER_CLOCK)]);
+
+const PLAYER_CLOCK: Shape = object(&[
+    must("remainingMs", Shape::Integer(0)),
+    may("incrementMs", Shape::Integer(0)),
+    may("byoyomiMs", Shape::Integer(0)),
+]);
+
+/// Whether the program may send these params.
+pub(crate) fn check_params(method: &str, params: &Value) -> Result<(), Misfit> {
+    match PARAMS.iter().find(|(name, _)| *name == method) {
+        Some((_, shape)) => check(shape, params).map_err(|misfit| format!("params{misfit}")),
+        None => Ok(()),
+    }
+}
+
 fn misfit(what: &str) -> Result<(), Misfit> {
     Err(what.to_owned())
 }
@@ -279,9 +388,13 @@ fn check(shape: &Shape, value: &Value) -> Result<(), Misfit> {
             text.is_some_and(|text| text.parse::<Move>().is_ok()),
             "a move",
         ),
+        Shape::Board => expect(
+            text.is_some_and(|text| split_board(text).is_some()),
+            "a board",
+        ),
         Shape::Word(words) => expect(
             text.is_some_and(|text| words.contains(&text)),
-            &format!("one of {}", words.join(", ")),
+            format_args!("one of {}", words.join(", ")),
         ),
         Shape::Winner if value.is_null() => Ok(()),
         Shape::Winner => check(&COLOR, value),
@@ -289,11 +402,7 @@ fn check(shape: &Shape, value: &Value) -> Result<(), Misfit> {
             value
                 .as_i64()
                 .is_some_and(|number| (*least..=GREATEST).contains(&number)),
-            if *least < 0 {
-                "a whole number"
-            } else {
-                "a whole number from 0"
-            },
+            format_args!("a whole number from {least} to {GREATEST}"),
         ),
         Shape::Number => expect(value.is_number(), "a number"),
         Shape::Chance => expect(
@@ -327,7 +436,7 @@ fn check(shape: &Shape, value: &Value) -> Result<(), Misfit> {
     }
 }
 
-fn expect(fits: bool, expected: &str) -> Result<(), Misfit> {
+fn expect(fits: bool, expected: impl Display) -> Result<(), Misfit> {
     if fits {
         Ok(())
     } else {

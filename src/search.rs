@@ -21,7 +21,7 @@ pub struct Search {
 
 impl Search {
     pub(crate) fn start(connection: Arc<Connection>, params: &SearchParams) -> Self {
-        let (id, call) = connection.request("search", Some(params));
+        let (id, call) = connection.request("search", params);
         Self {
             connection,
             id,
@@ -81,14 +81,14 @@ impl Search {
     pub fn ponder_hit(&self, clock: Option<Clock>) -> Pending<()> {
         let search = Id::Integer(self.id);
         let params = PonderHitParams { search, clock };
-        let (_, call) = self.connection.request("ponderHit", Some(&params));
+        let (_, call) = self.connection.request("ponderHit", &params);
         Pending::new(call)
     }
 
     fn send_stop(&self, discard: Option<bool>) -> Pending<StopResult> {
         let search = Id::Integer(self.id);
         let params = StopParams { search, discard };
-        let (_, call) = self.connection.request("stop", Some(&params));
+        let (_, call) = self.connection.request("stop", &params);
         Pending::new(call)
     }
 

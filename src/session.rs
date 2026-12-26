@@ -97,12 +97,12 @@ impl Session {
 
     /// Asks whether the engine is alive.
     pub fn ping(&self) -> Pending<()> {
-        self.request("ping", None::<&()>)
+        self.request("ping", &())
     }
 
     /// Sets options of the engine, all of them or, if one is refused, none.
     pub fn set_options(&self, options: HashMap<String, OptionValue>) -> Pending<()> {
-        self.request("setOptions", Some(&SetOptionsParams { options }))
+        self.request("setOptions", &SetOptionsParams { options })
     }
 
     /// Asks for the legal moves in a position, who is to move, and whether the game is over.
@@ -111,7 +111,7 @@ impl Session {
             rules: rules.clone(),
             position: position.clone(),
         };
-        self.request("legalMoves", Some(&params))
+        self.request("legalMoves", &params)
     }
 
     /// Asks what the engine would play.
@@ -128,7 +128,7 @@ impl Session {
         Pending::new(self.engine.0.close())
     }
 
-    fn request<T>(&self, method: &'static str, params: Option<&impl serde::Serialize>) -> Pending<T>
+    fn request<T>(&self, method: &'static str, params: &impl serde::Serialize) -> Pending<T>
     where
         T: crate::check::FromEngine + Clone + Send + 'static,
     {
@@ -145,7 +145,7 @@ fn initialize(
         versions: VERSIONS.iter().map(ToString::to_string).collect(),
         client,
     };
-    let (_, call) = connection.request("initialize", Some(&params));
+    let (_, call) = connection.request("initialize", &params);
     (Engine(connection), Pending::new(call))
 }
 

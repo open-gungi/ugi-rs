@@ -50,6 +50,8 @@ pub struct Stage {
     patience: Duration,
     to_library: Option<Writer>,
     from_library: Receiver<Value>,
+    /// Messages behind which the input was closed, and that no step has read.
+    unread: Vec<Value>,
     ids: HashMap<String, Value>,
     seen: HashSet<String>,
     streams: Option<(crate::streams::Reader, Writer)>,
@@ -84,6 +86,7 @@ impl Stage {
             patience: Duration::from_secs(5),
             to_library: Some(to_library),
             from_library: messages,
+            unread: Vec::new(),
             ids: HashMap::new(),
             seen: HashSet::new(),
             streams: Some((input, output)),
@@ -185,6 +188,7 @@ impl Stage {
         } else if known("silent") {
             let sent = self.from_library.recv_timeout(LOOK);
             assert!(sent.is_err(), "the library sent {sent:?}");
+            assert!(self.unread.is_empty(), "the library sent {:?}", self.unread);
         } else if known("engineEnds") {
             self.to_library = None;
         } else if known("inputClosed") {
@@ -370,7 +374,10 @@ impl Stage {
     pub fn input_closed(&mut self) {
         loop {
             match self.from_library.recv_timeout(self.patience) {
-                Ok(message) => assert_eq!(message, json!({"jsonrpc": "2.0", "method": "quit"})),
+                Ok(message) => {
+                    assert_eq!(message, json!({"jsonrpc": "2.0", "method": "quit"}));
+                    self.unread.push(message);
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => panic!("the input is not closed"),
             }
@@ -452,6 +459,7 @@ fn why(outcome: &Outcome) -> &'static str {
         Err(Error::Closed) => "closed",
         Err(Error::Timeout) => "timeout",
         Err(Error::TooLong { .. }) => "tooLong",
+        Err(Error::Invalid { .. }) => "invalid",
         Err(_) => "another error",
     }
 }

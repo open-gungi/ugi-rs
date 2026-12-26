@@ -7,8 +7,9 @@ use crate::types::EngineError;
 
 /// Why a call failed.
 ///
-/// After [`Engine`](Self::Engine), [`Timeout`](Self::Timeout) and [`TooLong`](Self::TooLong) the
-/// session goes on. The others are its end, and every later call fails with the same one.
+/// After [`Engine`](Self::Engine), [`Invalid`](Self::Invalid), [`TooLong`](Self::TooLong) and
+/// [`Timeout`](Self::Timeout) the session goes on. The others are its end, and every later call
+/// fails with the same one.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -30,6 +31,11 @@ pub enum Error {
     Closed,
     /// The time limit of the call passed.
     Timeout,
+    /// The params do not fit the protocol, and were not sent. That is a mistake of the program.
+    Invalid {
+        /// Which of them, and why.
+        reason: String,
+    },
     /// The message would be longer than 1 MiB, and was not sent.
     TooLong {
         /// Its length.
@@ -57,6 +63,7 @@ impl fmt::Display for Error {
             } => write!(f, "the engine ended with {status}"),
             Self::Closed => write!(f, "the session is closed"),
             Self::Timeout => write!(f, "the engine took too long"),
+            Self::Invalid { reason } => write!(f, "not sent, since {reason}"),
             Self::TooLong { bytes } => {
                 write!(
                     f,
