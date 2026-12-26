@@ -1,0 +1,111 @@
+# ugi-client
+
+A Rust library for programs that use Gungi engines. It speaks the Universal Gungi Interface (UGI):
+it starts an engine, asks it for moves, and stops it. The protocol is in `spec/ugi.md`.
+
+This is version 0.1, a draft like the protocol itself. Anything may still change.
+
+## Adding it
+
+The crate is not published yet. With a copy of this repository beside your own:
+
+```toml
+[dependencies]
+ugi-client = { path = "../ugi-rs" }
+```
+
+It needs Rust 1.85 or later, and brings `serde` and `serde_json` with it.
+
+## An example
+
+```rust
+use std::io;
+use std::num::NonZeroU64;
+use std::process::Command;
+use std::time::Duration;
+
+use ugi_client::Session;
+use ugi_client::types::{ClientInfo, Format, Limits, Position, Rules, SearchParams};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let Some(engine) = args.next() else {
+        println!("usage: ask <engine> [its arguments]");
+        return Ok(());
+    };
+    let mut command = Command::new(engine);
+    command.args(args);
+
+    // What the engine writes to its standard error is passed on.
+    let session = Session::start(command, ClientInfo::new("Example"), io::stderr())
+        .wait_timeout(Duration::from_secs(60))?;
+    println!("{} is ready", session.info().engine.name);
+
+    let search = session.search(&SearchParams::new(
+        Rules::new(Format::Advanced, "ligungi-0.26"),
+        Position::new(["M*e1", "M*e9"]),
+        Limits {
+            time_ms: NonZeroU64::new(2000),
+            ..Limits::default()
+        },
+    ));
+    for progress in search.progress() {
+        for line in progress.lines.into_iter().flatten() {
+            println!("it expects {}", line.moves.join(" "));
+        }
+    }
+    println!("it plays {}", search.wait()?.move_);
+
+    session.close().wait()?;
+    Ok(())
+}
+```
+
+`cargo run --example ask -- path/to/engine` runs it.
+
+## What to know
+
+- Every method of a session sends its message and returns at once. What it gives has `wait()`,
+  `wait_timeout()` and `is_finished()`.
+- There is no async runtime in it. A session has four threads of its own, and any number of the
+  program's threads can use it at the same time.
+- An error that the engine answers with fails that call alone. An engine that breaks the protocol
+  or ends takes the session with it, and every call then fails with the same error.
+- Dropping a `Search` stops it. Dropping a `Session` ends the engine, and waits for that: two seconds
+  at most, then the engine is killed.
+- The library does not know the rules of Gungi. It checks what the engine sends against the schema
+  of the protocol; what the program sends, the engine checks.
+- The engine is started from a `std::process::Command`, so its directory, its environment and, on
+  Windows, its flags (`CREATE_NO_WINDOW` for a program with windows of its own) can be set.
+
+## What is tested where
+
+| | |
+|---|---|
+| `tests/shared` | The conversations and values that all client libraries of UGI share (`spec/client`), over streams in memory, and what is particular to this one. |
+| `tests/programs` | Engines that are programs of their own: how they start, crash, hang, flood and end. |
+| Examples in the documentation | The one above and those of the types run as tests. |
+
+All of it runs on x86-64 Linux, with the current Rust and with 1.85. Nobody has run it on macOS or
+Windows so far. The library has no code of its own for any system, and leaves starting, quoting
+arguments, pipes and killing to the standard library, which knows all three.
+
+## For contributors
+
+`cargo test`, `cargo clippy --all-targets` and `cargo fmt` are all that is needed. `cargo test`
+builds the engine of the tests too; to run `tests/programs` alone, `cargo build --examples` first.
+
+With Nix, `nix develop` has all the tools, `nix fmt` formats, and `nix flake check` runs everything:
+the tests with both versions of Rust, formatting, clippy, the documentation, whether the generated
+types are fresh, and whether `spec/` is unchanged.
+
+`spec/` is a copy of the protocol and never edited here. The types in `src/generated` are made of
+`spec/ugi.types.schema.json` by `nix run .#generate`, or by `tools/generate.sh` with `jq`, `rustfmt`
+and cargo-typify 0.6.2 installed. They are made with cargo-typify and not with quicktype because
+quicktype's do not compile (its struct `Option` hides the one of the standard library) and write
+`4` as `4.0`; the schema is prepared a little first (`tools/prepare.jq`), for names, and so that no
+crate for regular expressions is needed.
+
+## License
+
+MIT

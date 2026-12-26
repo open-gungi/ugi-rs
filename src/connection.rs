@@ -1,0 +1,340 @@
+//! The messages of a session, and the threads that carry them.
+//!
+//! One thread reads what the engine says, one writes to it, one copies its standard error, and
+//! one sees to its end. None of them waits for another, or for the program.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, ExitStatus};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::call::{AnyCall, Call};
+use crate::check::{FromEngine, Misfit};
+use crate::error::Error;
+use crate::types::{EngineError, ProgressParams};
+
+/// The longest message, without the end of its line.
+const MOST_BYTES: usize = 1 << 20;
+
+/// How long an engine has to end by itself.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// How often to look whether a program that should end has ended.
+const LOOK: Duration = Duration::from_millis(5);
+
+const QUIT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"method\":\"quit\"}\n";
+
+#[derive(Serialize)]
+struct Request<'a, P> {
+    jsonrpc: &'static str,
+    id: i64,
+    method: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<&'a P>,
+}
+
+pub(crate) struct Connection {
+    next_id: AtomicI64,
+    state: Mutex<State>,
+    changed: Condvar,
+    /// Ends when the engine has ended, and nothing more is read from it.
+    gone: Arc<Call<Option<ExitStatus>>>,
+}
+
+struct State {
+    /// The requests without an answer: method and call by id.
+    open: HashMap<i64, (&'static str, Arc<dyn AnyCall>)>,
+    /// To the thread that writes. `None` once the engine is to end, or has.
+    to_engine: Option<Sender<Vec<u8>>>,
+    /// Why every call fails from now on.
+    over: Option<Error>,
+    /// How many of the engine's outputs may still say something.
+    outputs: usize,
+}
+
+impl Connection {
+    /// Starts the threads over a pair of streams.
+    pub(crate) fn over_streams(
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+    ) -> Arc<Self> {
+        let connection = Self::start(input, output, 1);
+        connection.spawn(|connection| connection.see_to_the_end(None));
+        connection
+    }
+
+    /// Starts the threads for a program whose standard streams are all pipes.
+    pub(crate) fn over_child(
+        mut child: Child,
+        mut stderr: impl Write + Send + 'static,
+    ) -> Arc<Self> {
+        let input = child.stdout.take().expect("stdout is a pipe");
+        let output = child.stdin.take().expect("stdin is a pipe");
+        let mut errors = child.stderr.take().expect("stderr is a pipe");
+        let connection = Self::start(input, output, 2);
+        connection.spawn(move |connection| {
+            // The engine must not wait for a program that does not want the text any more.
+            if io::copy(&mut errors, &mut stderr).is_err() {
+                let _ = io::copy(&mut errors, &mut io::sink());
+            }
+            drop(stderr);
+            connection.output_ended(connection.lock());
+        });
+        connection.spawn(|connection| connection.see_to_the_end(Some(child)));
+        connection
+    }
+
+    fn start(
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+        outputs: usize,
+    ) -> Arc<Self> {
+        let (to_engine, lines) = mpsc::channel();
+        let connection = Arc::new(Self {
+            next_id: AtomicI64::new(1),
+            state: Mutex::new(State {
+                open: HashMap::new(),
+                to_engine: Some(to_engine),
+                over: None,
+                outputs,
+            }),
+            changed: Condvar::new(),
+            gone: Call::new(),
+        });
+        connection.spawn(|connection| connection.write(lines, output));
+        connection.spawn(|connection| connection.read(input));
+        connection
+    }
+
+    fn spawn(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
+        let connection = Arc::clone(self);
+        thread::spawn(move || work(&connection));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("nothing panics in here")
+    }
+
+    /// Sends a request. Its id, and the call that its answer ends.
+    pub(crate) fn request<T: FromEngine + Clone + Send + 'static>(
+        &self,
+        method: &'static str,
+        params: Option<&impl Serialize>,
+    ) -> (i64, Arc<Call<T>>) {
+        let call = Call::new();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut line = serde_json::to_vec(&Request {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        })
+        .expect("the types of the protocol can be written");
+        if line.len() > MOST_BYTES {
+            call.finish(Err(Error::TooLong { bytes: line.len() }));
+            return (id, call);
+        }
+        line.push(b'\n');
+
+        let mut state = self.lock();
+        if let Some(error) = &state.over {
+            call.finish(Err(error.clone()));
+            return (id, call);
+        }
+        let any_call: Arc<dyn AnyCall> = call.clone();
+        state.open.insert(id, (method, any_call));
+        if let Some(to_engine) = &state.to_engine {
+            // The thread that writes is gone only if the engine is; then the call ends with it.
+            let _ = to_engine.send(line);
+        }
+        (id, call)
+    }
+
+    /// Ends the session as closed, if it has not ended. The call ends with the engine.
+    pub(crate) fn close(&self) -> Arc<Call<Option<ExitStatus>>> {
+        self.end(&Error::Closed);
+        Arc::clone(&self.gone)
+    }
+
+    /// Every open call fails with this error, and every later one. The first error counts.
+    fn end(&self, error: &Error) {
+        let mut state = self.lock();
+        if state.over.is_some() {
+            return;
+        }
+        state.over = Some(error.clone());
+        let open = std::mem::take(&mut state.open);
+        self.hang_up(&mut state);
+        drop(state);
+        for (_, call) in open.into_values() {
+            call.fail(error.clone());
+        }
+    }
+
+    /// Asks the engine to end: `quit`, then the end of its input. The thread that sees to its end
+    /// does the rest.
+    fn hang_up(&self, state: &mut State) {
+        if let Some(to_engine) = state.to_engine.take() {
+            let _ = to_engine.send(QUIT.to_vec());
+            self.changed.notify_all();
+        }
+    }
+
+    fn write(&self, lines: Receiver<Vec<u8>>, mut output: impl Write) {
+        for line in lines {
+            let written = output.write_all(&line).and_then(|()| output.flush());
+            if written.is_err() {
+                break;
+            }
+        }
+        drop(output);
+        // An engine that does not read any more has ended or should. What it said is still read.
+        self.hang_up(&mut self.lock());
+    }
+
+    fn read(&self, input: impl Read) {
+        let mut input = BufReader::new(input);
+        let mut line = Vec::new();
+        while read_line(&mut input, &mut line) {
+            let received = if line.len() > MOST_BYTES {
+                Err("longer than 1 MiB".to_owned())
+            } else if line.is_empty() {
+                Ok(())
+            } else {
+                self.receive(&line)
+            };
+            if let Err(reason) = received {
+                let start = &line[..line.len().min(200)];
+                self.end(&Error::Broken {
+                    reason,
+                    line: String::from_utf8_lossy(start).into_owned(),
+                });
+                // It may have to say more before it reads that it should end.
+                let _ = io::copy(&mut input, &mut io::sink());
+                break;
+            }
+        }
+        let mut state = self.lock();
+        self.hang_up(&mut state);
+        self.output_ended(state);
+    }
+
+    fn receive(&self, line: &[u8]) -> Result<(), Misfit> {
+        let text = std::str::from_utf8(line).map_err(|error| error.to_string())?;
+        let message: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let Value::Object(mut message) = message else {
+            return Err("no object".to_owned());
+        };
+        if message.get("jsonrpc") != Some(&"2.0".into()) {
+            return Err("jsonrpc is not \"2.0\"".to_owned());
+        }
+        if let Some(id) = message.remove("id") {
+            return self.receive_response(&id, message);
+        }
+        match message.get("method") {
+            Some(Value::String(method)) if method == "progress" => {
+                self.receive_progress(message.remove("params").unwrap_or_default())
+            }
+            Some(Value::String(_)) => Ok(()),
+            _ => Err("neither an id nor a method".to_owned()),
+        }
+    }
+
+    fn receive_response(&self, id: &Value, mut message: Map<String, Value>) -> Result<(), Misfit> {
+        let (id, _, call) = self.find(id)?;
+        match (message.remove("result"), message.remove("error")) {
+            (Some(result), None) => call
+                .answer(result)
+                .map_err(|misfit| format!("result{misfit}"))?,
+            (None, Some(error)) => {
+                let error = EngineError::read(error).map_err(|misfit| format!("error{misfit}"))?;
+                call.fail(Error::Engine(Box::new(error)));
+            }
+            (None, None) => return Err("neither a result nor an error".to_owned()),
+            (Some(_), Some(_)) => return Err("both a result and an error".to_owned()),
+        }
+        self.lock().open.remove(&id);
+        Ok(())
+    }
+
+    fn receive_progress(&self, params: Value) -> Result<(), Misfit> {
+        let search = params.get("search").ok_or("progress without a search")?;
+        let (_, method, call) = self.find(search)?;
+        if method != "search" {
+            return Err("progress of something that is no search".to_owned());
+        }
+        let progress = ProgressParams::read(params).map_err(|misfit| format!("params{misfit}"))?;
+        call.add_progress(progress);
+        Ok(())
+    }
+
+    /// The open request with this id. Ours are whole numbers, so text is none of them.
+    fn find(&self, id: &Value) -> Result<(i64, &'static str, Arc<dyn AnyCall>), Misfit> {
+        id.as_i64()
+            .and_then(|id| {
+                let state = self.lock();
+                let (method, call) = state.open.get(&id)?;
+                Some((id, *method, Arc::clone(call)))
+            })
+            .ok_or_else(|| format!("no request with the id {id} is open"))
+    }
+
+    fn output_ended(&self, mut state: MutexGuard<'_, State>) {
+        state.outputs -= 1;
+        self.changed.notify_all();
+    }
+
+    /// Waits until the engine is to end, and for its end. If that takes too long, it is killed.
+    fn see_to_the_end(&self, mut child: Option<Child>) {
+        let mut state = self.lock();
+        while state.to_engine.is_some() {
+            state = self.changed.wait(state).expect("nothing panics in here");
+        }
+        let deadline = Instant::now() + GRACE;
+        let mut status = None;
+        while Instant::now() < deadline {
+            if let Some(child) = &mut child {
+                status = child.try_wait().ok().flatten();
+            }
+            let ended = status.is_some() || child.is_none();
+            if ended && state.outputs == 0 {
+                break;
+            }
+            (state, _) = self
+                .changed
+                .wait_timeout(state, LOOK)
+                .expect("nothing panics in here");
+        }
+        drop(state);
+        if let (Some(child), None) = (&mut child, status) {
+            status = child.kill().and_then(|()| child.wait()).ok();
+        }
+        self.end(&Error::Ended { status });
+        self.gone.finish(Ok(status));
+    }
+}
+
+/// Reads up to the end of the next line, or as far as a message may go. `false` at the end of the
+/// input, also if that is in the middle of a line.
+fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    let most = MOST_BYTES + b"\r\n".len();
+    if input.take(most as u64).read_until(b'\n', line).is_err() {
+        return false;
+    }
+    if !line.ends_with(b"\n") {
+        return line.len() == most;
+    }
+    line.pop();
+    if line.ends_with(b"\r") {
+        line.pop();
+    }
+    true
+}

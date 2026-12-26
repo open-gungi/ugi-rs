@@ -1,0 +1,198 @@
+//! One call: its end, and for a search the progress before it.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::check::{FromEngine, Misfit};
+use crate::error::Error;
+use crate::types::{ProgressParams, SearchResult};
+
+/// How much progress waits at most for a program that does not take it.
+const MOST_PROGRESS: usize = 256;
+
+pub(crate) struct Call<T> {
+    state: Mutex<State<T>>,
+    changed: Condvar,
+}
+
+struct State<T> {
+    outcome: Option<Result<T, Error>>,
+    progress: VecDeque<ProgressParams>,
+}
+
+impl<T: Clone> Call<T> {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                outcome: None,
+                progress: VecDeque::new(),
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
+        self.state.lock().expect("nothing panics in here")
+    }
+
+    /// Ends the call. `false` if it has ended already; then nothing changes.
+    pub(crate) fn finish(&self, outcome: Result<T, Error>) -> bool {
+        let mut state = self.lock();
+        let open = state.outcome.is_none();
+        if open {
+            state.outcome = Some(outcome);
+            self.changed.notify_all();
+        }
+        open
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.lock().outcome.is_some()
+    }
+
+    pub(crate) fn wait(&self) -> Result<T, Error> {
+        let mut state = self.lock();
+        loop {
+            if let Some(outcome) = &state.outcome {
+                return outcome.clone();
+            }
+            state = self.changed.wait(state).expect("nothing panics in here");
+        }
+    }
+
+    /// `None` if the call is still open after this time.
+    pub(crate) fn wait_timeout(&self, limit: Duration) -> Option<Result<T, Error>> {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), limit, |state| state.outcome.is_none())
+            .expect("nothing panics in here");
+        state.outcome.clone()
+    }
+
+    /// Adds progress, unless the call has ended. If too much waits, the oldest goes.
+    pub(crate) fn add_progress(&self, progress: ProgressParams) {
+        let mut state = self.lock();
+        if state.outcome.is_some() {
+            return;
+        }
+        if state.progress.len() == MOST_PROGRESS {
+            state.progress.pop_front();
+        }
+        state.progress.push_back(progress);
+        self.changed.notify_all();
+    }
+
+    /// Waits for the next progress. `None` if there will be none.
+    fn next_progress(&self) -> Option<ProgressParams> {
+        let mut state = self.lock();
+        loop {
+            if let Some(progress) = state.progress.pop_front() {
+                return Some(progress);
+            }
+            if state.outcome.is_some() {
+                return None;
+            }
+            state = self.changed.wait(state).expect("nothing panics in here");
+        }
+    }
+}
+
+/// A call of any type, as the session sees it.
+pub(crate) trait AnyCall: Send + Sync {
+    /// Ends the call with this result, if it fits.
+    fn answer(&self, result: Value) -> Result<(), Misfit>;
+    fn fail(&self, error: Error);
+    fn add_progress(&self, progress: ProgressParams);
+}
+
+impl<T: FromEngine + Clone + Send> AnyCall for Call<T> {
+    fn answer(&self, result: Value) -> Result<(), Misfit> {
+        self.finish(Ok(T::read(result)?));
+        Ok(())
+    }
+
+    fn fail(&self, error: Error) {
+        self.finish(Err(error));
+    }
+
+    fn add_progress(&self, progress: ProgressParams) {
+        self.add_progress(progress);
+    }
+}
+
+/// The answer to a call that has been sent.
+///
+/// The call goes on if this is dropped; nobody hears of its answer then.
+#[must_use = "the engine may have refused, and nobody would know"]
+pub struct Pending<T>(Arc<Call<T>>);
+
+impl<T: Clone> Pending<T> {
+    pub(crate) fn new(call: Arc<Call<T>>) -> Self {
+        Self(call)
+    }
+
+    /// Waits for the answer.
+    ///
+    /// # Errors
+    ///
+    /// What the engine answered, or how the session ended.
+    pub fn wait(&self) -> Result<T, Error> {
+        self.0.wait()
+    }
+
+    /// Waits for the answer until this time limit, counted from now.
+    ///
+    /// # Errors
+    ///
+    /// As [`wait`](Self::wait), and [`Error::Timeout`] if the limit passes. That ends the call:
+    /// an answer that still comes is dropped. The session goes on.
+    pub fn wait_timeout(&self, limit: Duration) -> Result<T, Error> {
+        self.0.wait_timeout(limit).unwrap_or_else(|| {
+            self.0.finish(Err(Error::Timeout));
+            self.0.wait()
+        })
+    }
+
+    /// Whether [`wait`](Self::wait) would return at once.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+}
+
+impl<T> fmt::Debug for Pending<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pending").finish_non_exhaustive()
+    }
+}
+
+/// The progress of a search in the order in which it was sent: an iterator that waits for the
+/// next, and ends with the search.
+///
+/// A program that takes it more slowly than it comes misses some of it, but never the newest.
+/// Two of the same search share what comes; each message goes to one of them.
+pub struct Progress(Arc<Call<SearchResult>>);
+
+impl Progress {
+    pub(crate) fn new(call: Arc<Call<SearchResult>>) -> Self {
+        Self(call)
+    }
+}
+
+impl Iterator for Progress {
+    type Item = ProgressParams;
+
+    fn next(&mut self) -> Option<ProgressParams> {
+        self.0.next_progress()
+    }
+}
+
+impl fmt::Debug for Progress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Progress").finish_non_exhaustive()
+    }
+}
