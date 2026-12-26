@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use ugi_client::types::{ClientInfo, Format, Limits, Position, Rules, SearchParams};
 use ugi_client::{Connecting, Error, Pending, Progress, Search, Session};
 
-use crate::stage::{Stage, spec};
+use crate::stage::{Stage, spec, typed};
 use crate::streams::stream;
 
 fn ready() -> Stage {
@@ -105,6 +105,24 @@ fn a_time_limit_ends_the_call() {
     assert_alive(&mut stage);
     assert!(ping.is_finished());
     assert!(matches!(ping.wait(), Err(Error::Timeout)));
+}
+
+#[test]
+fn a_time_limit_ends_the_search() {
+    let mut stage = ready();
+    let (search, id) = search(&mut stage);
+    stage.send(&progress(&id, 1));
+    assert_eq!(search.progress().next().unwrap().search, typed(&id));
+    let limit = Duration::from_millis(1);
+    assert!(matches!(search.wait_timeout(limit), Err(Error::Timeout)));
+    let stop = json!({"method": "stop", "params": {"search": id, "discard": true}});
+    stage.read(&stop);
+
+    stage.send(&progress(&id, 2));
+    stage.send(&response(&id, &json!({"move": "done"})));
+    assert_alive(&mut stage);
+    assert!(nodes(search.progress()).is_empty());
+    assert!(matches!(search.wait(), Err(Error::Timeout)));
 }
 
 #[test]

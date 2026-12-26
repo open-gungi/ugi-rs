@@ -232,6 +232,17 @@ fn p6_an_engine_that_talks_nonsense_and_stays() {
     });
 }
 
+/// It can say all it wants to say, and then ends as it should.
+#[test]
+fn an_engine_that_talks_nonsense_and_goes_on() {
+    within(10, || {
+        let session = open("talks nonsense and goes on");
+        while !matches!(session.ping().wait(), Err(Error::Broken { .. })) {}
+        let status = session.close().wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+    });
+}
+
 fn within_five_seconds(session: &Session) {
     let begin = Instant::now();
     session.close().wait().unwrap();

@@ -85,20 +85,29 @@ fn id_of_process() -> String {
 fn after_the_handshake(behaviour: &str) {
     match behaviour {
         "is busy writing" => {
-            let line =
-                json!({"jsonrpc": "2.0", "method": "x-pad", "params": {"a": "a".repeat(1 << 16)}});
-            for _ in 0..16 {
-                say(&line);
-            }
+            write_padding();
             sleep(Duration::from_millis(300));
         }
         "talks nonsense" => {
             say(&json!("nonsense"));
             stay();
         }
+        "talks nonsense and goes on" => {
+            say(&json!("nonsense"));
+            write_padding();
+        }
         "is deaf" => stay(),
         "ends early" | "leaves an heir" => exit(0),
         _ => {}
+    }
+}
+
+/// 1 MiB that says nothing.
+fn write_padding() {
+    let params = json!({"a": "a".repeat(1 << 16)});
+    let line = json!({"jsonrpc": "2.0", "method": "x-pad", "params": params});
+    for _ in 0..16 {
+        say(&line);
     }
 }
 
