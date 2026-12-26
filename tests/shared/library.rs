@@ -189,6 +189,7 @@ fn an_error_says_what_was_read() {
 fn params_that_do_not_fit() {
     let mut stage = ready();
     let session = stage.session();
+    let limit = Duration::from_secs(5);
     let assert_refused = |outcome: Option<Error>, reason: &str| {
         let Some(Error::Invalid { reason: said }) = &outcome else {
             panic!("{reason} was not refused, but {outcome:?}");
@@ -252,7 +253,7 @@ fn params_that_do_not_fit() {
         params[field] = value;
         let search = session.search(&typed(&params));
         assert!(search.is_finished());
-        assert_refused(search.wait().err(), reason);
+        assert_refused(search.wait_timeout(limit).err(), reason);
     }
 
     for value in [
@@ -261,17 +262,20 @@ fn params_that_do_not_fit() {
         OptionValue::Number(f64::INFINITY),
     ] {
         let options = HashMap::from([("size".to_owned(), value)]);
-        let outcome = session.set_options(options).wait();
+        let outcome = session.set_options(options).wait_timeout(limit);
         assert_refused(outcome.err(), "params.options.size");
     }
     let rules = Rules::new(Format::Intro, "");
     let legal_moves = session.legal_moves(&rules, &Position::new(["done"]));
-    assert_refused(legal_moves.wait().err(), "params.rules.ruleset");
+    assert_refused(
+        legal_moves.wait_timeout(limit).err(),
+        "params.rules.ruleset",
+    );
 
     stage.play(&json!([{"silent": true}]));
     let (search, _) = search(&mut stage);
     let clock = typed(&clock(json!({"remainingMs": 0, "byoyomiMs": big})));
-    let outcome = search.ponder_hit(Some(clock)).wait();
+    let outcome = search.ponder_hit(Some(clock)).wait_timeout(limit);
     assert_refused(outcome.err(), "params.clock.white.byoyomiMs");
     stage.play(&json!([{"silent": true}]));
     assert_alive(&mut stage);

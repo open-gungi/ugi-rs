@@ -293,7 +293,8 @@ impl Connection {
         self.changed.notify_all();
     }
 
-    /// Waits until the engine is to end, and for its end. If that takes too long, it is killed.
+    /// Waits until the engine is to end, and for its end. If that takes too long, it is killed, and
+    /// has no status.
     fn see_to_the_end(&self, mut child: Option<Child>) {
         let mut state = self.lock();
         while state.to_engine.is_some() {
@@ -316,7 +317,8 @@ impl Connection {
         }
         drop(state);
         if let (Some(child), None) = (&mut child, status) {
-            status = child.kill().and_then(|()| child.wait()).ok();
+            // How it ends now is our doing, and says nothing about the engine.
+            let _ = child.kill().and_then(|()| child.wait());
         }
         self.end(&Error::Ended { status });
         self.gone.finish(Ok(status));

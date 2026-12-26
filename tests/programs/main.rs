@@ -251,9 +251,10 @@ fn an_engine_that_talks_nonsense_and_goes_on() {
     });
 }
 
+/// Closes a session whose engine has to be killed.
 fn within_five_seconds(session: &Session) {
     let begin = Instant::now();
-    session.close().wait().unwrap();
+    assert_eq!(session.close().wait().unwrap(), None);
     assert!(begin.elapsed() < Duration::from_secs(5));
     assert!(!is_there(&process(session)));
 }

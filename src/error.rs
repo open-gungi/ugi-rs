@@ -24,7 +24,7 @@ pub enum Error {
     },
     /// The engine ended by itself.
     Ended {
-        /// How its program ended. `None` if the session did not start it.
+        /// How its program ended. `None` if the session did not start it, or had to kill it.
         status: Option<ExitStatus>,
     },
     /// The program closed the session.

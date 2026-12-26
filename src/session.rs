@@ -123,7 +123,8 @@ impl Session {
     /// Ends the session, and the engine: it is told to quit, and killed if it has not ended two
     /// seconds later. Calls that are open fail with [`Error::Closed`].
     ///
-    /// The answer is how the engine's program ended, or `None` if the session did not start it.
+    /// The answer is how the engine's program ended, with its exit code. It is `None` if the engine
+    /// had to be killed, and if the session did not start it.
     pub fn close(&self) -> Pending<Option<ExitStatus>> {
         Pending::new(self.engine.0.close())
     }

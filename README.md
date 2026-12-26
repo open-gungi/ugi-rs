@@ -73,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   or ends takes the session with it, and every call then fails with the same error.
 - Dropping a `Search` stops it. Dropping a `Session` ends the engine, and waits for that: two seconds
   at most, then the engine is killed. Only the engine itself is, not what it may have started.
+  `close()` does the same, and gives the exit code of the engine, or nothing if it had to be killed.
 - The library does not know the rules of Gungi, only the schema of the protocol. An engine that sends
   what does not fit it has broken the protocol. Params that do not fit it are not sent: the call fails
   with `Error::Invalid`, which says what is wrong, and the session goes on. This is an error and not
