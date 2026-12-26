@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.85"
 description = "Starts, asks and stops Gungi engines that speak the Universal Gungi Interface (UGI)"
 license = "MIT"
+repository = "https://github.com/open-gungi/ugi-rs"
+homepage = "https://github.com/open-gungi/ugi"
+documentation = "https://docs.rs/ugi-client"
+keywords = ["gungi", "ugi", "engine", "protocol", "board-game"]
+categories = ["api-bindings", "games"]
 publish = false
 include = ["/src", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 

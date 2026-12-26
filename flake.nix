@@ -78,7 +78,8 @@
           inherit pkgs;
           name = "package";
           command = ''
-            cargo package --offline --allow-dirty
+            cargo package --offline --allow-dirty 2>&1 | tee package.log
+            if grep "manifest has no" package.log; then exit 1; fi
             cargo doc --offline --no-deps
           '';
           install = ''
