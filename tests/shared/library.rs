@@ -202,7 +202,6 @@ fn minus_zero() {
         ("n\\", "-0", "result"),
         ("n", "-0.0", "fails"),
         ("n", "-0e0", "fails"),
-        ("n", "1e-0", "fails"),
         ("n", "-01", "fails"),
     ] {
         let mut stage = Stage::new();
@@ -216,6 +215,16 @@ fn minus_zero() {
             last,
         ]));
     }
+
+    // The sign of an exponent stays.
+    let mut stage = ready();
+    let (search, id) = search(&mut stage);
+    let score = json!({"wdl": [{"$number": "1e-0"}, {"$number": "-0"}, 0]});
+    let result = json!({"move": "done", "lines": [{"moves": ["done"], "score": score}]});
+    stage.play(&json!([{"write": response(&id, &result)}]));
+    let lines = search.wait().unwrap().lines.unwrap();
+    let score = lines[0].score.as_ref().unwrap();
+    assert_eq!(score.wdl, Some([1.0, 0.0, 0.0]));
 }
 
 #[test]
